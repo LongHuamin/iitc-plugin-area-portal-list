@@ -211,13 +211,15 @@ function loadPlugin() {
   ok(order.indexOf('select:g1') !== -1 && order.indexOf('zoom:15') < order.indexOf('select:g1'), 'portal is selected after the zoom');
   ok(order.indexOf('pan') === -1, 'mobile uses setView rather than a zoom-less pan');
   ok(mob.plugin.rows === rows && mob.plugin.rows.length === 2, 'leaving the list keeps every row');
-  ok(mob.plugin.mobileMinimized === true && mob.plugin.mobileClosed !== true, 'the list stays on the map as a minimized bar');
-  var panel = mob.document.getElementById('apl-mobile-panel');
-  ok(panel && panel.style.display === 'flex' && panel.classList.contains('apl-mobile-min'), 'minimized bar is visible at the bottom of the map');
+  ok(mob.plugin.mobileMinimized === true && mob.plugin.mobileClosed !== true, 'the list stays available from a bottom control');
+  var dock = mob.document.getElementById('apl-mobile-dock');
+  ok(dock && dock.style.display === 'flex', 'a small control is shown at the bottom of the map');
+  ok(!mob.document.getElementById('apl-mobile-panel'), 'the open list is not the bottom sheet');
   var ctrls = buttons(mob.document);
-  ok(ctrls.expand && ctrls.expand.textContent === '+', 'bar has + to restore the list');
-  ok(ctrls.min && ctrls.min.textContent === '−', 'bar has − to minimize');
-  ok(ctrls.close && ctrls.close.textContent === '×', 'bar has × to close');
+  ok(ctrls.expand && ctrls.expand.textContent === '+', 'bottom control has + to restore the list');
+  ok(!ctrls.min, 'the minimized control is not a copy of the whole window');
+  ok(ctrls.close && ctrls.close.textContent === '×', 'bottom control has × to close');
+  mob.plugin._shapeKey = '';
 
   mob.window.map.zoom = 17;
   mob.plugin.jumpTo('g2', 24.4, 109.5);
@@ -236,26 +238,30 @@ function loadPlugin() {
     return Promise.resolve();
   };
   mob.plugin.onPaneChanged('plugin-area-portal-list');
-  ok(opens === 0 && restores >= 1, 'returning from the bar does not reload tiles');
-  ok(mob.plugin.mobileMinimized === false, '+ restores the list over the map');
-  ok(mob.plugin.rows.length === 2 && mob.plugin.rows[1].title === 'Other', 'the other portal is still in the list');
+  ok(opens === 0 && restores >= 1, 'returning does not reload tiles when the area is unchanged');
+  ok(mob.plugin.mobileMinimized === false, '+ restores the original list');
+  ok(mob.plugin.rows === rows && mob.plugin.rows[1].title === 'Other', 'the same list is still there');
 
+  var fetches = opens;
   ctrls.expand._listeners.click({ preventDefault: function () {}, stopPropagation: function () {} });
-  ok(opens === 0 && mob.plugin.mobileMinimized === false, 'the + button restores without the info menu');
+  ok(opens === fetches && mob.plugin.rows === rows, '+ does not request tiles again when the drawn area is unchanged');
 
-  console.log('4. minimize, close, and a shape change while the bar is up');
-  ctrls.min._listeners.click({ preventDefault: function () {}, stopPropagation: function () {} });
-  ok(mob.plugin.mobileMinimized === true, '− minimizes to the bottom bar');
-  ok(mob.plugin.rows.length === 2, 'minimize keeps the loaded rows');
+  console.log('4. close and a real shape change');
+  ctrls.min = null;
+  mob.plugin.minimizeMobile();
+  ok(mob.plugin.mobileMinimized === true && dock.style.display === 'flex', '− minimizes to the bottom control');
+  ok(mob.plugin.rows === rows, 'minimize keeps the loaded rows');
   ctrls.close._listeners.click({ preventDefault: function () {}, stopPropagation: function () {} });
-  ok(mob.plugin.mobileClosed === true && panel.style.display === 'none', '× closes the bar');
-  ok(mob.plugin.rows.length === 2, 'close does not throw away the list');
-  mob.plugin.mobileListStale = false;
-  mob.plugin.mobileMinimized = true;
-  mob.plugin.mobileClosed = false;
+  ok(mob.plugin.mobileClosed === true && dock.style.display === 'none', '× closes the list and removes the bottom control');
+  ok(mob.plugin.rows === rows, 'close does not throw away the in-memory list');
+  var opensBefore = opens;
   mob.plugin.onDrawTools();
-  ok(mob.plugin.mobileListStale === true, 'drawing while the bar is minimized marks the list stale');
-  ok(mob.plugin.rows.length === 2, 'stale mark keeps the loaded rows');
+  ok(opens === opensBefore && mob.plugin.mobileListStale !== true, 'an unchanged drawing does not reload');
+  mob.plugin.collectShapes = function () {
+    return [{ type: 'circle', lat: 1, lng: 2, radius: 10 }];
+  };
+  mob.plugin.onDrawTools();
+  ok(mob.plugin.mobileListStale === true && mob.plugin.rows === rows, 'a changed area is marked stale without wiping rows');
 
   console.log('---');
   console.log('passed=' + passed + ' failed=' + failed);
