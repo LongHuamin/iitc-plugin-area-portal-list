@@ -2,7 +2,7 @@
 // @id             iitc-plugin-area-portal-list@longhuamin
 // @name           IITC plugin: area-portal-list
 // @category       Info
-// @version        1.0.4
+// @version        1.0.5
 // @namespace      https://github.com/LongHuamin
 // @description    用 Draw Tools 圈选区域后，统计并列出圈内 portal（阵营、visited/captured/scout、钥匙），支持强制加载未显示的 portal 与 CSV 导出。兼容桌面端与 IITC Mobile。
 // @include        https://intel.ingress.com/*
@@ -575,7 +575,7 @@ module.exports = {
 window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
 (function (self) {
-  var VERSION = '1.0.4';
+  var VERSION = '1.0.5';
   var libs = self.libs; // injected by build: { geo, history, csv, portalData }
 
   var LANGS = {
@@ -592,6 +592,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       tileFail: '有 {n} 个瓦片加载失败，列表可能不完整。',
       exportCsv: '导出 CSV',
       refresh: '刷新',
+      reloadFailed: '重载',
       lang: 'EN',
       empty: '圈内没有 portal。',
       portals: '个 portal',
@@ -611,6 +612,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       tileFail: '{n} tile(s) failed to load; list may be incomplete.',
       exportCsv: 'Export CSV',
       refresh: 'Refresh',
+      reloadFailed: '重载',
       lang: '中文',
       empty: 'No portals inside the area.',
       portals: 'portals',
@@ -625,6 +627,13 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
   self.cancelFlag = false;
   self.loadState = null; // { done, total, failed, cancelled }
   self.rows = [];
+  self.failedTileIds = [];
+  self.keptTilePortals = [];
+  self._keptLinks = [];
+  self._keptFields = [];
+  self.lastShapes = [];
+  self.listHost = null;
+  self._loadGen = 0;
   self.factionFilter = null;
   self.linkCounts = Object.create(null);
   self.fieldCounts = Object.create(null);
@@ -1102,6 +1111,8 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
     var insideTiles = libs.portalData.filterInsideShapes(tilePortals, shapes);
     var merged = libs.portalData.dedupeByGuid(fromMap.concat(insideTiles));
+    var keptLinks = (self._pendingLinks || []).slice();
+    var keptFields = (self._pendingFields || []).slice();
     self.resolveGraphAgainstPortals(merged);
 
     var rows = merged.map(function (p) {
@@ -1114,7 +1125,96 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       shapes: shapes,
       tileCount: tileIds.length,
       fetchResult: fetchResult,
+      tilePortals: insideTiles,
+      keptLinks: keptLinks,
+      keptFields: keptFields,
     };
+  };
+
+  self.storeLoad = function (result) {
+    var fr = (result && result.fetchResult) || {};
+    self.keptTilePortals = (result && result.tilePortals ? result.tilePortals : []).slice();
+    self._keptLinks = (result && result.keptLinks ? result.keptLinks : []).slice();
+    self._keptFields = (result && result.keptFields ? result.keptFields : []).slice();
+    self.lastShapes = (result && result.shapes) || [];
+    self.failedTileIds = (fr.failed || []).slice();
+  };
+
+  self.reloadFailed = async function () {
+    if (self._reloading) return;
+    if (self.loadState && self.loadState.loading) return;
+    if (!self.failedTileIds || !self.failedTileIds.length) return;
+    self._reloading = true;
+    var gen = ++self._loadGen;
+    var host = self.listHost;
+    var ids = self.failedTileIds.slice();
+    var shapes = self.lastShapes && self.lastShapes.length ? self.lastShapes : self.collectShapes();
+    self._pendingLinks = [];
+    self._pendingFields = [];
+    self.loadState = {
+      loading: true,
+      done: 0,
+      total: ids.length,
+      failed: ids.length,
+      cancelled: false,
+    };
+    self.syncFailChrome(host);
+    try {
+      var fetchResult = await self.loadTiles(ids, function (p) {
+        if (gen !== self._loadGen) return;
+        self.loadState = {
+          loading: true,
+          done: p.done || 0,
+          total: p.total || ids.length,
+          failed: p.failed || 0,
+          cancelled: false,
+        };
+        self.syncFailChrome(host);
+      });
+      if (gen !== self._loadGen) return;
+      var fresh = [];
+      var buckets = (fetchResult && fetchResult.entitiesBuckets) || [];
+      for (var i = 0; i < buckets.length; i++) self.ingestEntities(buckets[i], fresh);
+      var inside = libs.portalData.filterInsideShapes(fresh, shapes);
+      var seen = Object.create(null);
+      for (var r = 0; r < self.rows.length; r++) {
+        if (self.rows[r] && self.rows[r].guid) seen[self.rows[r].guid] = true;
+      }
+      var newPortals = [];
+      for (var n = 0; n < inside.length; n++) {
+        if (inside[n] && inside[n].guid && !seen[inside[n].guid]) newPortals.push(inside[n]);
+      }
+      self.keptTilePortals = libs.portalData.dedupeByGuid((self.keptTilePortals || []).concat(inside));
+      self._keptLinks = (self._keptLinks || []).concat(self._pendingLinks || []);
+      self._keptFields = (self._keptFields || []).concat(self._pendingFields || []);
+      self._pendingLinks = [];
+      self._pendingFields = [];
+      self.failedTileIds = (fetchResult.failed || []).slice();
+      self.loadState = {
+        loading: false,
+        done: fetchResult.done || 0,
+        total: fetchResult.total || ids.length,
+        failed: self.failedTileIds.length,
+        cancelled: !!fetchResult.cancelled,
+      };
+      if (newPortals.length) {
+        var fromMap = self.collectFromMap(shapes);
+        var merged = libs.portalData.dedupeByGuid(fromMap.concat(self.keptTilePortals));
+        self._pendingLinks = (self._keptLinks || []).slice();
+        self._pendingFields = (self._keptFields || []).slice();
+        self.resetGraphCounts();
+        self.resolveGraphAgainstPortals(merged);
+        self.rows = merged.map(function (p) {
+          return self.enrichRow(p);
+        });
+        self.renderTable(host);
+        self.updateDialogTitle();
+      } else {
+        self.syncFailChrome(host);
+      }
+    } finally {
+      self._reloading = false;
+    }
   };
 
   self.sortRows = function (rows) {
@@ -1272,12 +1372,21 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
     var status = self.loadState;
     var toolbar = $('<div class="apl-toolbar"></div>');
     toolbar.append(
-      $('<button type="button" class="apl-btn"></button>')
+      $('<button type="button" class="apl-btn apl-refresh"></button>')
         .text(self.t('refresh'))
         .on('click', function () {
           self.open(true);
         })
     );
+    if (!(status && status.loading) && self.failedTileIds && self.failedTileIds.length) {
+      toolbar.append(
+        $('<button type="button" class="apl-btn apl-reload"></button>')
+          .text(self.t('reloadFailed'))
+          .on('click', function () {
+            self.reloadFailed();
+          })
+      );
+    }
     toolbar.append(
       $('<button type="button" class="apl-btn"></button>')
         .text(self.t('exportCsv'))
@@ -1313,8 +1422,9 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       $root.append(prog);
     } else if (status) {
       var msgs = [];
+      var failedN = self.failedTileIds && self.failedTileIds.length ? self.failedTileIds.length : 0;
       if (status.cancelled) msgs.push(self.t('cancelled'));
-      if (status.failed) msgs.push(self.t('tileFail').replace('{n}', status.failed));
+      if (failedN) msgs.push(self.t('tileFail').replace('{n}', failedN));
       if (msgs.length) $root.append($('<div class="apl-warn"></div>').text(msgs.join(' ')));
     }
 
@@ -1503,6 +1613,70 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
     $('<style id="area-portal-list-css">').text(css).appendTo('head');
   };
 
+  self.syncFailChrome = function (container) {
+    if (!container || typeof $ !== 'function') return;
+    var $root = $(container);
+    if (!$root || !$root.length) return;
+    var status = self.loadState || {};
+    var loading = !!status.loading;
+    var failedN = self.failedTileIds && self.failedTileIds.length ? self.failedTileIds.length : 0;
+    var toolbar = $root.children('.apl-toolbar');
+    if (!toolbar.length) toolbar = $root.find('.apl-toolbar').first();
+    var reloadBtn = toolbar.find('.apl-reload');
+    if (!loading && failedN) {
+      if (!reloadBtn.length) {
+        var btn = $('<button type="button" class="apl-btn apl-reload"></button>')
+          .text(self.t('reloadFailed'))
+          .on('click', function () {
+            self.reloadFailed();
+          });
+        var refreshBtn = toolbar.find('.apl-refresh');
+        if (refreshBtn.length) refreshBtn.after(btn);
+        else toolbar.append(btn);
+      }
+    } else if (reloadBtn.length) {
+      reloadBtn.remove();
+    }
+    var warn = $root.children('.apl-warn');
+    if (!warn.length) warn = $root.find('.apl-warn').first();
+    if (loading) {
+      if (warn.length) warn.remove();
+      var statusEl = $root.children('.apl-status');
+      if (!statusEl.length) statusEl = $root.find('.apl-status').first();
+      if (!statusEl.length) {
+        statusEl = $('<div class="apl-status"></div>');
+        if (toolbar.length) toolbar.after(statusEl);
+        else $root.prepend(statusEl);
+      }
+      statusEl.empty();
+      statusEl.text(self.t('progress').replace('{done}', status.done || 0).replace('{total}', status.total || 0));
+      statusEl.append(
+        $('<button type="button" class="apl-btn"></button>')
+          .text(self.t('cancel'))
+          .on('click', function () {
+            self.cancelFlag = true;
+          })
+      );
+      return;
+    }
+    var statusNode = $root.children('.apl-status');
+    if (!statusNode.length) statusNode = $root.find('.apl-status').first();
+    if (statusNode.length) statusNode.remove();
+    var msgs = [];
+    if (status.cancelled) msgs.push(self.t('cancelled'));
+    if (failedN) msgs.push(self.t('tileFail').replace('{n}', failedN));
+    if (msgs.length) {
+      if (!warn.length) {
+        warn = $('<div class="apl-warn"></div>');
+        if (toolbar.length) toolbar.after(warn);
+        else $root.prepend(warn);
+      }
+      warn.text(msgs.join(' '));
+    } else if (warn.length) {
+      warn.remove();
+    }
+  };
+
   self.open = async function (forceReload) {
     self.ensureCss();
 
@@ -1537,31 +1711,39 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       host = $('#areaportallist');
     }
 
-    self.loadState = { loading: true, done: 0, total: 0, failed: 0 };
+    self.listHost = host;
+    var gen = ++self._loadGen;
+    self.failedTileIds = [];
+    self.loadState = { loading: true, done: 0, total: 0, failed: 0, cancelled: false };
     self.rows = [];
     self.renderTable(host);
     self.updateDialogTitle();
 
     var result = await self.buildRows({
       onProgress: function (p) {
-        self.loadState = { loading: true, done: p.done, total: p.total, failed: p.failed };
+        if (gen !== self._loadGen) return;
+        self.loadState = { loading: true, done: p.done, total: p.total, failed: p.failed, cancelled: false };
         self.renderTable(host);
       },
     });
 
+    if (gen !== self._loadGen) return;
+
     if (!result.ok) {
+      self.failedTileIds = [];
       self.loadState = null;
       alert(self.t(result.reason === 'noShapes' ? 'noShapes' : 'empty'));
       return;
     }
 
+    self.storeLoad(result);
     self.rows = result.rows;
     var fr = result.fetchResult || {};
     self.loadState = {
       loading: false,
       done: fr.done || 0,
       total: fr.total || 0,
-      failed: (fr.failed && fr.failed.length) || 0,
+      failed: self.failedTileIds.length,
       cancelled: !!fr.cancelled,
     };
     self.renderTable(host);
