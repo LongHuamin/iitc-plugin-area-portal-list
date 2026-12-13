@@ -1,0 +1,941 @@
+/**
+ * IITC plugin: area-portal-list
+ * Lists portals inside Draw Tools areas (polygon / circle / rectangle),
+ * force-loads missing portals via getEntities, exports CSV.
+ *
+ * ISC License
+ * Copyright © 2026 area-portal-list
+ * Portions adapted from IITC-CE Portals list / utils (ISC):
+ * Copyright © 2018-2020 IITC-CE / Copyright © 2013-2018 IITC / Copyright © 2013 Stefan Breunig
+ */
+'use strict';
+
+window.plugin.areaPortalList = window.plugin.areaPortalList || {};
+
+(function (self) {
+  var VERSION = '1.0.0';
+  var libs = self.libs; // injected by build: { geo, history, csv, portalData }
+
+  var LANGS = {
+    zh: {
+      title: '区域 Portal 列表',
+      toolbox: '区域 Portal 列表',
+      toolboxTitle: '统计 Draw Tools 圈选区域内的 portal',
+      noDrawTools: '请先安装并启用 Draw Tools 插件。',
+      noShapes: '请先用 Draw Tools 画多边形、圆形或矩形。',
+      loading: '正在加载圈内 portal…',
+      progress: '加载瓦片 {done}/{total}…',
+      cancel: '取消',
+      cancelled: '已取消加载。列表可能不完整。',
+      tileFail: '有 {n} 个瓦片加载失败，列表可能不完整。',
+      exportCsv: '导出 CSV',
+      refresh: '刷新',
+      lang: 'EN',
+      empty: '圈内没有 portal。',
+      portals: '个 portal',
+      keysHint: '钥匙列来自 Keys 或 Live Inventory；未安装时留空。',
+      clickHint: '点击名称跳转到地图并选中该 portal。',
+    },
+    en: {
+      title: 'Area portal list',
+      toolbox: 'Area portal list',
+      toolboxTitle: 'List portals inside Draw Tools shapes',
+      noDrawTools: 'Please install and enable the Draw Tools plugin.',
+      noShapes: 'Draw a polygon, circle, or rectangle with Draw Tools first.',
+      loading: 'Loading portals in area…',
+      progress: 'Loading tiles {done}/{total}…',
+      cancel: 'Cancel',
+      cancelled: 'Load cancelled. List may be incomplete.',
+      tileFail: '{n} tile(s) failed to load; list may be incomplete.',
+      exportCsv: 'Export CSV',
+      refresh: 'Refresh',
+      lang: '中文',
+      empty: 'No portals inside the area.',
+      portals: 'portals',
+      keysHint: 'Keys column uses Keys or Live Inventory; empty if neither is installed.',
+      clickHint: 'Click a name to zoom to and select that portal.',
+    },
+  };
+
+  self.lang = 'zh';
+  self.sortBy = 'level';
+  self.sortOrder = -1;
+  self.cancelFlag = false;
+  self.loadState = null; // { done, total, failed, cancelled }
+  self.rows = [];
+  self.linkCounts = Object.create(null);
+  self.fieldCounts = Object.create(null);
+
+  self.t = function (key) {
+    var pack = LANGS[self.lang] || LANGS.zh;
+    return pack[key] || LANGS.en[key] || key;
+  };
+
+  self.hasKeyInventory = function () {
+    try {
+      return !!(window.plugin && (window.plugin.keys || window.plugin.LiveInventory));
+    } catch (e) {
+      return false;
+    }
+  };
+
+  self.getOwnedKeys = function (guid) {
+    if (!guid || !self.hasKeyInventory()) return null;
+    try {
+      var li = window.plugin.LiveInventory;
+      if (li) {
+        if (li.keyGuidCount && Object.prototype.hasOwnProperty.call(li.keyGuidCount, guid)) {
+          return li.keyGuidCount[guid] || 0;
+        }
+        if (li.keyCount && li.keyCount.length) {
+          for (var i = 0; i < li.keyCount.length; i++) {
+            var obj = li.keyCount[i];
+            var g = obj && obj.portalCoupler && obj.portalCoupler.portalGuid;
+            if (g === guid) return obj.count || 0;
+          }
+        }
+      }
+      if (window.plugin.keys && window.plugin.keys.keys) {
+        return window.plugin.keys.keys[guid] || 0;
+      }
+    } catch (e) {}
+    return 0;
+  };
+
+  /** Collect area shapes; works even if Drawn Items overlay is hidden. Includes portals on markers' positions (we do not exclude markers). */
+  self.collectShapes = function () {
+    var shapes = [];
+    if (!window.plugin || !window.plugin.drawTools || !window.plugin.drawTools.drawnItems) return shapes;
+    var layers = window.plugin.drawTools.drawnItems.getLayers();
+    for (var i = 0; i < layers.length; i++) {
+      var layer = layers[i];
+      if (!layer) continue;
+      if (typeof L !== 'undefined') {
+        if ((L.GeodesicCircle && layer instanceof L.GeodesicCircle) || (L.Circle && layer instanceof L.Circle)) {
+          var c = layer.getLatLng();
+          shapes.push({ type: 'circle', lat: c.lat, lng: c.lng, radius: layer.getRadius() });
+          continue;
+        }
+        if (
+          (L.GeodesicPolygon && layer instanceof L.GeodesicPolygon) ||
+          (L.Polygon && layer instanceof L.Polygon) ||
+          (L.Rectangle && layer instanceof L.Rectangle)
+        ) {
+          // skip pure polylines: Polygon check may match Polyline in some Leaflet builds — require closed area
+          if (L.GeodesicPolyline && layer instanceof L.GeodesicPolyline && !(L.GeodesicPolygon && layer instanceof L.GeodesicPolygon)) {
+            continue;
+          }
+          if (L.Polyline && layer instanceof L.Polyline && !(L.Polygon && layer instanceof L.Polygon) && !(L.Rectangle && layer instanceof L.Rectangle)) {
+            continue;
+          }
+          var ll = layer.getLatLngs();
+          shapes.push({ type: 'polygon', latLngs: ll });
+          continue;
+        }
+      }
+      // fallback without reliable instanceof: circles have getRadius; filled shapes are areas (not polylines)
+      if (layer.getRadius && layer.getLatLng) {
+        var cc = layer.getLatLng();
+        shapes.push({ type: 'circle', lat: cc.lat, lng: cc.lng, radius: layer.getRadius() });
+      } else if (layer.getLatLngs && layer.options && layer.options.fill) {
+        var lls = layer.getLatLngs();
+        if (lls && lls.length) shapes.push({ type: 'polygon', latLngs: lls });
+      }
+    }
+    return shapes;
+  };
+
+  self.portalFromMapMarker = function (portal) {
+    if (!portal || !portal.options) return null;
+    var d = portal.options.data || {};
+    if (!('title' in d) || d.title == null) return null; // skip placeholders
+    var ll = portal.getLatLng();
+    var hist = d.history
+      ? {
+          _raw: d.history._raw || 0,
+          visited: !!d.history.visited,
+          captured: !!d.history.captured,
+          scoutControlled: !!d.history.scoutControlled,
+        }
+      : null;
+    return {
+      guid: portal.options.guid,
+      title: d.title,
+      team: d.team != null ? d.team : portal.options.team,
+      teamId: libs.portalData.teamToId(portal.options.team != null ? portal.options.team : d.team),
+      lat: ll.lat,
+      lng: ll.lng,
+      latE6: Math.round(ll.lat * 1e6),
+      lngE6: Math.round(ll.lng * 1e6),
+      level: d.level,
+      health: d.health,
+      resCount: d.resCount,
+      history: hist,
+      image: d.image,
+      source: 'map',
+    };
+  };
+
+  self.collectFromMap = function (shapes) {
+    var list = [];
+    if (!window.portals) return list;
+    Object.keys(window.portals).forEach(function (guid) {
+      var row = self.portalFromMapMarker(window.portals[guid]);
+      if (!row) return;
+      if (!libs.geo.pointInShapes(shapes, row.lat, row.lng)) return;
+      list.push(row);
+    });
+    return list;
+  };
+
+  self.resetGraphCounts = function () {
+    self.linkCounts = Object.create(null);
+    self.fieldCounts = Object.create(null);
+  };
+
+  self.noteLink = function (guidA, guidB) {
+    if (!guidA || !guidB) return;
+    self.linkCounts[guidA] = (self.linkCounts[guidA] || 0) + 1;
+    self.linkCounts[guidB] = (self.linkCounts[guidB] || 0) + 1;
+  };
+
+  self.noteField = function (guids) {
+    for (var i = 0; i < guids.length; i++) {
+      var g = guids[i];
+      if (!g) continue;
+      self.fieldCounts[g] = (self.fieldCounts[g] || 0) + 1;
+    }
+  };
+
+  self.ingestEntities = function (entities, intoList) {
+    if (!entities || !entities.length) return;
+    for (var i = 0; i < entities.length; i++) {
+      var ent = entities[i];
+      if (!ent || !ent[2]) continue;
+      var arr = ent[2];
+      var type = arr[0];
+      if (type === 'p') {
+        var data = libs.portalData.decodePortalArray(arr);
+        if (!data || data.title == null || data.title === '') continue;
+        data.guid = ent[0];
+        data.source = 'tile';
+        intoList.push(data);
+      } else if (type === 'e') {
+        // link: find endpoint guids via lat/lng later; store endpoints E6
+        // ['e', team, lat1, lng1, lat2, lng2]
+        // We resolve after portals known — stash raw
+        if (!self._pendingLinks) self._pendingLinks = [];
+        self._pendingLinks.push({
+          aE6: [arr[2], arr[3]],
+          bE6: [arr[4], arr[5]],
+        });
+      } else if (type === 'r') {
+        // field points are often indices 2.. as lat/lng pairs — stock format varies
+        // IITC field: ['r', team, lat1,lng1, lat2,lng2, lat3,lng3]
+        if (arr.length >= 8) {
+          if (!self._pendingFields) self._pendingFields = [];
+          self._pendingFields.push([
+            [arr[2], arr[3]],
+            [arr[4], arr[5]],
+            [arr[6], arr[7]],
+          ]);
+        }
+      }
+    }
+  };
+
+  self.resolveGraphAgainstPortals = function (portals) {
+    var byE6 = Object.create(null);
+    function key(latE6, lngE6) {
+      return latE6 + ',' + lngE6;
+    }
+    for (var i = 0; i < portals.length; i++) {
+      var p = portals[i];
+      var la = p.latE6 != null ? p.latE6 : Math.round(p.lat * 1e6);
+      var ln = p.lngE6 != null ? p.lngE6 : Math.round(p.lng * 1e6);
+      byE6[key(la, ln)] = p.guid;
+    }
+    var links = self._pendingLinks || [];
+    for (var j = 0; j < links.length; j++) {
+      var lk = links[j];
+      var ga = byE6[key(lk.aE6[0], lk.aE6[1])];
+      var gb = byE6[key(lk.bE6[0], lk.bE6[1])];
+      if (ga && gb) self.noteLink(ga, gb);
+    }
+    var fields = self._pendingFields || [];
+    for (var f = 0; f < fields.length; f++) {
+      var tri = fields[f];
+      var guids = [];
+      for (var t = 0; t < tri.length; t++) {
+        var g = byE6[key(tri[t][0], tri[t][1])];
+        if (g) guids.push(g);
+      }
+      if (guids.length) self.noteField(guids);
+    }
+    // also merge live map link/field counts when available
+    if (window.IITC && IITC.portal) {
+      for (var k = 0; k < portals.length; k++) {
+        var guid = portals[k].guid;
+        try {
+          if (IITC.portal.getLinksCount) {
+            var c = IITC.portal.getLinksCount(guid);
+            if (typeof c === 'number' && c > (self.linkCounts[guid] || 0)) self.linkCounts[guid] = c;
+          } else if (IITC.portal.getLinks) {
+            var Lnk = IITC.portal.getLinks(guid);
+            var n = (Lnk.in && Lnk.in.length ? Lnk.in.length : 0) + (Lnk.out && Lnk.out.length ? Lnk.out.length : 0);
+            if (n > (self.linkCounts[guid] || 0)) self.linkCounts[guid] = n;
+          }
+          if (IITC.portal.getFieldsCount) {
+            var fc = IITC.portal.getFieldsCount(guid);
+            if (typeof fc === 'number' && fc > (self.fieldCounts[guid] || 0)) self.fieldCounts[guid] = fc;
+          }
+        } catch (e) {}
+      }
+    }
+    self._pendingLinks = [];
+    self._pendingFields = [];
+  };
+
+  self.tileParams = function () {
+    var table = libs.geo.DEFAULT_TILES_PER_EDGE;
+    var level = 0;
+    try {
+      if (window.IITC && IITC.map && IITC.map.tiles && IITC.map.tiles.params && IITC.map.tiles.params.TILES_PER_EDGE) {
+        table = IITC.map.tiles.params.TILES_PER_EDGE;
+      } else if (window.niantic_params && window.niantic_params.TILES_PER_EDGE) {
+        table = window.niantic_params.TILES_PER_EDGE;
+      }
+    } catch (e) {}
+    return { zoom: libs.geo.DATA_ZOOM_FULL_PORTALS, level: level, tilesPerEdgeTable: table };
+  };
+
+  self.postAjaxPromise = function (action, data) {
+    return new Promise(function (resolve, reject) {
+      window.postAjax(
+        action,
+        data,
+        function (resp) {
+          resolve(resp);
+        },
+        function () {
+          reject(new Error('request failed'));
+        }
+      );
+    });
+  };
+
+  self.fetchTiles = async function (tileIds, onProgress) {
+    var MAX_REQ = 5;
+    var PER_REQ = 25;
+    var MAX_RETRY = 5;
+    var failed = [];
+    var entitiesBuckets = [];
+    self.cancelFlag = false;
+
+    var queue = tileIds.slice();
+    var retries = Object.create(null);
+    var finished = Object.create(null);
+    var total = tileIds.length;
+
+    function markFinished(id, isFail) {
+      if (finished[id]) return;
+      finished[id] = true;
+      if (isFail) failed.push(id);
+    }
+
+    function progress() {
+      if (onProgress) {
+        onProgress({
+          done: Object.keys(finished).length,
+          total: total,
+          failed: failed.length,
+          queued: queue.length,
+        });
+      }
+    }
+
+    function requeueOrFail(id) {
+      retries[id] = (retries[id] || 0) + 1;
+      if (retries[id] <= MAX_RETRY) queue.push(id);
+      else markFinished(id, true);
+    }
+
+    async function runOne(batch) {
+      if (self.cancelFlag) return { cancelled: true };
+      try {
+        var resp = await self.postAjaxPromise('getEntities', { tileKeys: batch });
+        if (!resp || !resp.result || !resp.result.map) {
+          batch.forEach(function (id) {
+            requeueOrFail(id);
+          });
+          progress();
+          return;
+        }
+        var map = resp.result.map;
+        for (var i = 0; i < batch.length; i++) {
+          var id = batch[i];
+          var val = map[id];
+          if (!val || val.error) {
+            requeueOrFail(id);
+            continue;
+          }
+          if (val.gameEntities && val.gameEntities.length) {
+            entitiesBuckets.push(val.gameEntities);
+          }
+          markFinished(id, false);
+        }
+      } catch (e) {
+        batch.forEach(function (id) {
+          requeueOrFail(id);
+        });
+      }
+      progress();
+    }
+
+    while (queue.length && !self.cancelFlag) {
+      var batches = [];
+      while (queue.length && batches.length < MAX_REQ) {
+        batches.push(queue.splice(0, PER_REQ));
+      }
+      await Promise.all(
+        batches.map(function (b) {
+          return runOne(b);
+        })
+      );
+      // small yield so UI can paint
+      await new Promise(function (r) {
+        setTimeout(r, 0);
+      });
+    }
+
+    return {
+      entitiesBuckets: entitiesBuckets,
+      failed: failed,
+      cancelled: self.cancelFlag,
+      done: Object.keys(finished).length,
+      total: total,
+    };
+  };
+
+  self.enrichRow = function (p) {
+    var links = self.linkCounts[p.guid] || 0;
+    var fields = self.fieldCounts[p.guid] || 0;
+    var teamId = p.teamId != null ? p.teamId : libs.portalData.teamToId(p.team);
+    var ap = libs.portalData.portalApGainMaths(p.resCount || 0, links, fields, teamId);
+    var keys = self.getOwnedKeys(p.guid);
+    var hist = p.history || null;
+    return {
+      portal: p,
+      guid: p.guid,
+      title: p.title || '',
+      level: p.level != null ? p.level : 0,
+      teamId: teamId,
+      health: p.health,
+      resCount: p.resCount != null ? p.resCount : 0,
+      links: links,
+      fields: fields,
+      ap: ap.enemyAp,
+      history: hist,
+      keys: keys,
+      lat: p.lat,
+      lng: p.lng,
+    };
+  };
+
+  self.buildRows = async function (opts) {
+    opts = opts || {};
+    var shapes = self.collectShapes();
+    if (!shapes.length) {
+      return { ok: false, reason: 'noShapes', rows: [], shapes: shapes };
+    }
+
+    self.resetGraphCounts();
+    self._pendingLinks = [];
+    self._pendingFields = [];
+
+    var fromMap = self.collectFromMap(shapes);
+    var tilePortals = [];
+
+    var bounds = libs.geo.boundsOfShapes(shapes);
+    var tp = self.tileParams();
+    var tileIds = libs.geo.tileIdsForBounds(bounds, tp);
+
+    var fetchResult = null;
+    if (tileIds.length && !opts.skipFetch) {
+      fetchResult = await self.fetchTiles(tileIds, opts.onProgress);
+      for (var i = 0; i < fetchResult.entitiesBuckets.length; i++) {
+        self.ingestEntities(fetchResult.entitiesBuckets[i], tilePortals);
+      }
+    }
+
+    var insideTiles = libs.portalData.filterInsideShapes(tilePortals, shapes);
+    var merged = libs.portalData.dedupeByGuid(fromMap.concat(insideTiles));
+    self.resolveGraphAgainstPortals(merged);
+
+    var rows = merged.map(function (p) {
+      return self.enrichRow(p);
+    });
+
+    return {
+      ok: true,
+      rows: rows,
+      shapes: shapes,
+      tileCount: tileIds.length,
+      fetchResult: fetchResult,
+    };
+  };
+
+  self.sortRows = function (rows) {
+    var key = self.sortBy;
+    var order = self.sortOrder;
+    rows = rows.slice();
+    rows.sort(function (a, b) {
+      var va;
+      var vb;
+      switch (key) {
+        case 'title':
+          va = (a.title || '').toLowerCase();
+          vb = (b.title || '').toLowerCase();
+          break;
+        case 'team':
+          va = a.teamId;
+          vb = b.teamId;
+          break;
+        case 'health':
+          va = a.teamId === 0 ? -1 : a.health || 0;
+          vb = b.teamId === 0 ? -1 : b.health || 0;
+          break;
+        case 'vc':
+          va = a.history ? (a.history.captured ? 2 : a.history.visited ? 1 : 0) : -1;
+          vb = b.history ? (b.history.captured ? 2 : b.history.visited ? 1 : 0) : -1;
+          break;
+        case 's':
+          va = a.history ? (a.history.scoutControlled ? 1 : 0) : -1;
+          vb = b.history ? (b.history.scoutControlled ? 1 : 0) : -1;
+          break;
+        case 'keys':
+          va = a.keys == null ? -1 : a.keys;
+          vb = b.keys == null ? -1 : b.keys;
+          break;
+        default:
+          va = a[key];
+          vb = b[key];
+          if (va == null) va = 0;
+          if (vb == null) vb = 0;
+      }
+      if (va < vb) return -1 * order;
+      if (va > vb) return 1 * order;
+      return (a.title || '').localeCompare(b.title || '');
+    });
+    return rows;
+  };
+
+  self.counts = function (rows) {
+    var c = {
+      all: rows.length,
+      Neutral: 0,
+      Resistance: 0,
+      Enlightened: 0,
+      __MACHINA__: 0,
+      Visited: 0,
+      Captured: 0,
+      'Scout Controlled': 0,
+    };
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (r.teamId === 0) c.Neutral++;
+      else if (r.teamId === 1) c.Resistance++;
+      else if (r.teamId === 2) c.Enlightened++;
+      else if (r.teamId === 3) c.__MACHINA__++;
+      if (r.history) {
+        if (r.history.visited) c.Visited++;
+        if (r.history.captured) c.Captured++;
+        if (r.history.scoutControlled) c['Scout Controlled']++;
+      }
+    }
+    return c;
+  };
+
+  self.jumpTo = function (guid, lat, lng) {
+    if (window.IITC && IITC.portal && IITC.portal.zoomToAndShow) {
+      IITC.portal.zoomToAndShow(guid, [lat, lng]);
+      return;
+    }
+    // legacy fallback
+    if (window.map) window.map.setView([lat, lng], window.DEFAULT_ZOOM || 15);
+    if (window.renderPortalDetails) window.renderPortalDetails(guid);
+  };
+
+  self.exportCsv = function () {
+    var headers = ['#', 'Portal Name', 'Level', 'Team', 'Health', 'Res', 'Links', 'Fields', 'AP', 'Visited', 'Captured', 'Scout Controlled', 'Keys', 'Lat', 'Lng', 'GUID'];
+    var sorted = self.sortRows(self.rows);
+    var rows = sorted.map(function (r, idx) {
+      return [
+        idx + 1,
+        r.title,
+        r.level,
+        libs.portalData.teamAbbrev(r.teamId),
+        r.teamId === 0 ? '' : r.health != null ? r.health : '',
+        r.resCount,
+        r.links,
+        r.fields,
+        r.ap,
+        r.history ? (r.history.visited ? '1' : '0') : '',
+        r.history ? (r.history.captured ? '1' : '0') : '',
+        r.history ? (r.history.scoutControlled ? '1' : '0') : '',
+        r.keys == null ? '' : r.keys,
+        r.lat,
+        r.lng,
+        r.guid,
+      ];
+    });
+    var text = libs.csv.buildCsv(headers, rows);
+    var filename = 'area-portal-list-' + new Date().toISOString().slice(0, 10) + '.csv';
+    if (window.IITC && IITC.utils && IITC.utils.exportFile) {
+      IITC.utils.exportFile(text, filename, 'text/csv');
+    } else {
+      var blob = new Blob([text], { type: 'text/csv' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      setTimeout(function () {
+        URL.revokeObjectURL(url);
+      }, 1000);
+    }
+  };
+
+  self.historyCellHtml = function (kind, row) {
+    if (!row.history) return '';
+    var cls = 'unvisited';
+    if (kind === 'vc') {
+      if (row.history.captured) cls = 'captured';
+      else if (row.history.visited) cls = 'visited';
+    } else if (kind === 's') {
+      if (row.history.scoutControlled) cls = 'scoutControlled';
+    }
+    return '<td class="history ' + cls + '"><div class="icon"></div></td>';
+  };
+
+  self.renderTable = function (container) {
+    var $root = $(container);
+    $root.empty();
+
+    var status = self.loadState;
+    var toolbar = $('<div class="apl-toolbar"></div>');
+    toolbar.append(
+      $('<button type="button" class="apl-btn"></button>')
+        .text(self.t('refresh'))
+        .on('click', function () {
+          self.open(true);
+        })
+    );
+    toolbar.append(
+      $('<button type="button" class="apl-btn"></button>')
+        .text(self.t('exportCsv'))
+        .prop('disabled', !self.rows.length)
+        .on('click', function () {
+          self.exportCsv();
+        })
+    );
+    toolbar.append(
+      $('<button type="button" class="apl-btn apl-lang"></button>')
+        .text(self.t('lang'))
+        .on('click', function () {
+          self.lang = self.lang === 'zh' ? 'en' : 'zh';
+          try {
+            localStorage['plugin-area-portal-list-lang'] = self.lang;
+          } catch (e) {}
+          self.renderTable(container);
+          self.updateDialogTitle();
+        })
+    );
+    $root.append(toolbar);
+
+    if (status && status.loading) {
+      var prog = $('<div class="apl-status"></div>');
+      prog.text(self.t('progress').replace('{done}', status.done).replace('{total}', status.total));
+      prog.append(
+        $('<button type="button" class="apl-btn"></button>')
+          .text(self.t('cancel'))
+          .on('click', function () {
+            self.cancelFlag = true;
+          })
+      );
+      $root.append(prog);
+    } else if (status) {
+      var msgs = [];
+      if (status.cancelled) msgs.push(self.t('cancelled'));
+      if (status.failed) msgs.push(self.t('tileFail').replace('{n}', status.failed));
+      if (msgs.length) $root.append($('<div class="apl-warn"></div>').text(msgs.join(' ')));
+    }
+
+    if (!self.rows.length && !(status && status.loading)) {
+      $root.append($('<div class="apl-empty"></div>').text(self.t('empty')));
+      $root.append($('<div class="apl-disclaimer"></div>').text(self.t('keysHint')));
+      return;
+    }
+
+    var counts = self.counts(self.rows);
+    var filters = $('<div class="filters"></div>');
+    function addFilter(label, nameClass, countKey) {
+      var name = $('<div class="name ' + nameClass + '"></div>').text(label + ':');
+      var count = $('<div class="count ' + nameClass + '"></div>');
+      if (countKey === 'all') {
+        count.text(counts.all);
+      } else {
+        var n = counts[countKey] || 0;
+        var pct = counts.all ? Math.round((n / counts.all) * 100) : 0;
+        count.text(n + ' (' + pct + '%)');
+      }
+      filters.append(name).append(count);
+    }
+    addFilter('Neutral', 'filterNeu', 'Neutral');
+    addFilter('Resistance', 'filterRes', 'Resistance');
+    addFilter('Enlightened', 'filterEnl', 'Enlightened');
+    addFilter('__MACHINA__', 'filterMac', '__MACHINA__');
+    addFilter('Visited', 'filterVis', 'Visited');
+    addFilter('Captured', 'filterCap', 'Captured');
+    addFilter('Scout Controlled', 'filterSco', 'Scout Controlled');
+    $root.append(filters);
+
+    var sorted = self.sortRows(self.rows);
+    var tableDiv = $('<div class="table-container"></div>');
+    var table = $('<table class="portals"></table>');
+    var thead = $('<thead></thead>');
+    var hr = $('<tr></tr>');
+    var cols = [
+      { id: '#', label: '#', sort: null },
+      { id: 'title', label: 'Portal Name', sort: 'title' },
+      { id: 'level', label: 'Level', sort: 'level' },
+      { id: 'team', label: 'Team', sort: 'team' },
+      { id: 'health', label: 'Health', sort: 'health' },
+      { id: 'resCount', label: 'Res', sort: 'resCount' },
+      { id: 'links', label: 'Links', sort: 'links' },
+      { id: 'fields', label: 'Fields', sort: 'fields' },
+      { id: 'ap', label: 'AP', sort: 'ap' },
+      { id: 'vc', label: 'V/C', sort: 'vc' },
+      { id: 's', label: 'S', sort: 's' },
+      { id: 'keys', label: 'Keys', sort: 'keys' },
+    ];
+    cols.forEach(function (col) {
+      var th = $('<th></th>').text(col.label);
+      if (col.sort) {
+        th.addClass('sortable');
+        if (self.sortBy === col.sort) th.addClass('sorted');
+        th.on('click', function () {
+          if (self.sortBy === col.sort) self.sortOrder *= -1;
+          else {
+            self.sortBy = col.sort;
+            self.sortOrder = col.sort === 'title' ? 1 : -1;
+          }
+          self.renderTable(container);
+        });
+      }
+      hr.append(th);
+    });
+    thead.append(hr);
+    table.append(thead);
+    var tbody = $('<tbody></tbody>');
+    var COLORS_LVL = window.COLORS_LVL || [];
+
+    sorted.forEach(function (r, idx) {
+      var tr = $('<tr></tr>').addClass(libs.portalData.teamCss(r.teamId));
+      tr.append($('<td class="alignR"></td>').text(idx + 1));
+      var nameTd = $('<td class="portalTitle"></td>');
+      var a = $('<a href="#"></a>').text(r.title);
+      a.on('click', function (ev) {
+        ev.preventDefault();
+        self.jumpTo(r.guid, r.lat, r.lng);
+        return false;
+      });
+      nameTd.append(a);
+      tr.append(nameTd);
+      var lvl = $('<td></td>').text('L' + r.level);
+      if (COLORS_LVL[r.level]) lvl.css('background-color', COLORS_LVL[r.level]);
+      tr.append(lvl);
+      tr.append($('<td></td>').text(libs.portalData.teamAbbrev(r.teamId)));
+      tr.append(
+        $('<td class="alignR"></td>').text(r.teamId === 0 ? '-' : r.health != null ? r.health + '%' : '-')
+      );
+      tr.append($('<td class="alignR"></td>').text(r.resCount));
+      tr.append($('<td class="alignR"></td>').text(r.links));
+      tr.append($('<td class="alignR"></td>').text(r.fields));
+      tr.append($('<td class="alignR"></td>').text(r.ap));
+      tr.append($(self.historyCellHtml('vc', r)));
+      tr.append($(self.historyCellHtml('s', r)));
+      tr.append($('<td class="alignR"></td>').text(r.keys == null ? '' : r.keys));
+      tbody.append(tr);
+    });
+    table.append(tbody);
+    tableDiv.append(table);
+    $root.append(tableDiv);
+    $root.append($('<div class="apl-disclaimer"></div>').text(self.t('clickHint') + ' ' + self.t('keysHint')));
+  };
+
+  self.updateDialogTitle = function () {
+    var n = self.rows.length;
+    var title = self.t('title') + ': ' + n + ' ' + self.t('portals');
+    if (window.useAppPanes && window.useAppPanes()) {
+      // pane title is static
+    } else {
+      var dlg = $('.ui-dialog-areaportallist');
+      if (dlg.length) dlg.find('.ui-dialog-title').text(title);
+    }
+  };
+
+  self.ensureCss = function () {
+    if (document.getElementById('area-portal-list-css')) return;
+    var css =
+      '#areaportallist.mobile{background:transparent;border:0;height:100%;width:100%;left:0;top:0;position:absolute;overflow:auto;}' +
+      '#areaportallist table{margin-top:5px;border-collapse:collapse;empty-cells:show;width:100%;clear:both;}' +
+      '#areaportallist table td,#areaportallist table th{background-color:#1b415e;border-bottom:1px solid #0b314e;color:#fff;padding:3px;white-space:nowrap;vertical-align:middle;}' +
+      '#areaportallist table th{text-align:center;}' +
+      '#areaportallist table .alignR{text-align:right;}' +
+      '#areaportallist table th.sortable{cursor:pointer;}' +
+      '#areaportallist table .portalTitle{min-width:120px;max-width:240px;overflow:hidden;text-overflow:ellipsis;}' +
+      '#areaportallist .sorted{color:#FFCE00;}' +
+      '#areaportallist .filters{display:grid;grid-template-columns:1fr auto 1fr auto 1fr auto 1fr auto;grid-gap:1px;}' +
+      '#areaportallist .filters div{padding:0.2em 0.3em;overflow:hidden;text-overflow:ellipsis;background-color:#0005;white-space:nowrap;}' +
+      '#areaportallist .filters .count{text-align:right;}' +
+      '#areaportallist .filters .filterNeu{background-color:#666;}' +
+      '#areaportallist .filters .filterVis.name:before,#areaportallist .filters .filterCap.name:before,#areaportallist .filters .filterSco.name:before{content:"";display:inline-block;width:11px;height:11px;border-radius:6px;margin:auto;margin-right:0.2em;vertical-align:-8%;}' +
+      '#areaportallist .filters .filterVis.name:before{background-color:yellow;}' +
+      '#areaportallist .filters .filterCap.name:before{background-color:red;}' +
+      '#areaportallist .filters .filterSco.name:before{background-color:purple;}' +
+      '#areaportallist .filters .filterNeu,#areaportallist .filters .filterEnl,#areaportallist .filters .filterRes,#areaportallist .filters .filterMac{grid-row:1;}' +
+      '#areaportallist .filters .filterVis,#areaportallist .filters .filterCap,#areaportallist .filters .filterSco{grid-row:2;}' +
+      '#areaportallist table tr.res td,#areaportallist .filters .filterRes{background-color:#005684;}' +
+      '#areaportallist table tr.enl td,#areaportallist .filters .filterEnl{background-color:#017f01;}' +
+      '#areaportallist table tr.mac td,#areaportallist .filters .filterMac{background-color:#a00;}' +
+      '#areaportallist table tr.none td{background-color:#000;}' +
+      '#areaportallist .history .icon{width:11px;height:11px;border-radius:6px;margin:auto;}' +
+      '#areaportallist .history.unvisited .icon{background-color:white;}' +
+      '#areaportallist .history.visited .icon{background-color:yellow;}' +
+      '#areaportallist .history.captured .icon{background-color:red;}' +
+      '#areaportallist .history.scoutControlled .icon{background-color:purple;}' +
+      '#areaportallist .table-container{overflow:auto;max-height:70vh;}' +
+      '#areaportallist .apl-toolbar{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;}' +
+      '#areaportallist .apl-btn{cursor:pointer;}' +
+      '#areaportallist .apl-status,#areaportallist .apl-warn{margin:4px 0;padding:4px 6px;background:#420;}' +
+      '#areaportallist .apl-warn{background:#542;}' +
+      '#areaportallist .apl-disclaimer{margin-top:8px;opacity:0.85;font-size:11px;}' +
+      '#areaportallist .apl-empty{padding:12px;}' +
+      '.ui-dialog.ui-dialog-areaportallist{max-width:calc(100vw - 2px);}';
+    $('<style id="area-portal-list-css">').text(css).appendTo('head');
+  };
+
+  self.open = async function (forceReload) {
+    self.ensureCss();
+
+    if (!window.plugin || !window.plugin.drawTools) {
+      alert(self.t('noDrawTools'));
+      return;
+    }
+    var shapes = self.collectShapes();
+    if (!shapes.length) {
+      alert(self.t('noShapes'));
+      return;
+    }
+
+    var host;
+    if (window.useAppPanes && window.useAppPanes()) {
+      $('#areaportallist').remove();
+      host = $('<div id="areaportallist" class="mobile"></div>').appendTo(document.body);
+    } else {
+      if ($('#areaportallist').length && !forceReload && self.rows.length) {
+        // keep open; still reload below when forceReload
+      }
+      window.dialog({
+        html: $('<div id="areaportallist"></div>'),
+        dialogClass: 'ui-dialog-areaportallist',
+        title: self.t('title'),
+        id: 'area-portal-list',
+        width: 760,
+      });
+      host = $('#areaportallist');
+    }
+
+    self.loadState = { loading: true, done: 0, total: 0, failed: 0 };
+    self.rows = [];
+    self.renderTable(host);
+    self.updateDialogTitle();
+
+    var result = await self.buildRows({
+      onProgress: function (p) {
+        self.loadState = { loading: true, done: p.done, total: p.total, failed: p.failed };
+        self.renderTable(host);
+      },
+    });
+
+    if (!result.ok) {
+      self.loadState = null;
+      alert(self.t(result.reason === 'noShapes' ? 'noShapes' : 'empty'));
+      return;
+    }
+
+    self.rows = result.rows;
+    var fr = result.fetchResult || {};
+    self.loadState = {
+      loading: false,
+      done: fr.done || 0,
+      total: fr.total || 0,
+      failed: (fr.failed && fr.failed.length) || 0,
+      cancelled: !!fr.cancelled,
+    };
+    self.renderTable(host);
+    self.updateDialogTitle();
+  };
+
+  self.onPaneChanged = function (pane) {
+    if (pane === 'plugin-area-portal-list') self.open(true);
+    else $('#areaportallist').remove();
+  };
+
+  self.onDrawTools = function () {
+    // If the dialog is open, refresh quietly when shapes change
+    if ($('#areaportallist').length) {
+      self.open(true);
+    }
+  };
+
+  self.setup = function () {
+    try {
+      var saved = localStorage['plugin-area-portal-list-lang'];
+      if (saved === 'en' || saved === 'zh') self.lang = saved;
+    } catch (e) {}
+
+    self.ensureCss();
+
+    if (window.useAppPanes && window.useAppPanes()) {
+      window.app.addPane('plugin-area-portal-list', self.t('toolbox'), 'list');
+      if (window.IITC && IITC.hooks) IITC.hooks.on('paneChanged', self.onPaneChanged);
+      else window.addHook('paneChanged', self.onPaneChanged);
+    } else if (window.IITC && IITC.toolbox && IITC.toolbox.addButton) {
+      IITC.toolbox.addButton({
+        label: self.t('toolbox'),
+        title: self.t('toolboxTitle'),
+        action: function () {
+          self.open(true);
+        },
+      });
+    } else {
+      $('#toolbox').append(
+        $('<a href="#"></a>')
+          .text(self.t('toolbox'))
+          .attr('title', self.t('toolboxTitle'))
+          .on('click', function (e) {
+            e.preventDefault();
+            self.open(true);
+          })
+      );
+    }
+
+    var hookOn = function (name, fn) {
+      if (window.IITC && IITC.hooks && IITC.hooks.on) IITC.hooks.on(name, fn);
+      else if (window.addHook) window.addHook(name, fn);
+    };
+    hookOn('pluginDrawTools', self.onDrawTools);
+  };
+})(window.plugin.areaPortalList);
