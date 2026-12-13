@@ -13,7 +13,7 @@
 window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
 (function (self) {
-  var VERSION = '1.0.6';
+  var VERSION = '1.0.7';
   var libs = self.libs; // injected by build: { geo, history, csv, portalData }
 
   var LANGS = {
@@ -31,6 +31,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       exportCsv: '导出 CSV',
       refresh: '刷新',
       reloadFailed: '重载',
+      minimize: '最小化',
       lang: 'EN',
       empty: '圈内没有 portal。',
       portals: '个 portal',
@@ -51,6 +52,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       exportCsv: 'Export CSV',
       refresh: 'Refresh',
       reloadFailed: '重载',
+      minimize: 'Minimize',
       lang: '中文',
       empty: 'No portals inside the area.',
       portals: 'portals',
@@ -71,6 +73,8 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
   self._keptFields = [];
   self.lastShapes = [];
   self.listHost = null;
+  self.listReady = false;
+  self.mobileListStale = false;
   self._loadGen = 0;
   self.factionFilter = null;
   self.linkCounts = Object.create(null);
@@ -726,17 +730,33 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
     return c;
   };
 
-  self.jumpTo = function (guid, lat, lng) {
-    var latlng = [lat, lng];
-    if (window.map) {
-      if (typeof window.map.panTo === 'function') {
-        window.map.panTo(latlng);
-      } else if (typeof window.map.setView === 'function' && typeof window.map.getZoom === 'function') {
-        window.map.setView(latlng, window.map.getZoom());
-      }
+  self.isMobilePane = function () {
+    return !!(window.useAppPanes && window.useAppPanes());
+  };
+
+  self.showMap = function () {
+    if (typeof window.show === 'function') window.show('map');
+    else if (window.app && typeof window.app.switchToPane === 'function') window.app.switchToPane('map');
+  };
+
+  self.minimizeMobile = function () {
+    if (!self.isMobilePane()) return;
+    self.showMap();
+  };
+
+  self.mobilePortalZoom = function () {
+    var zoom = libs.geo.DATA_ZOOM_FULL_PORTALS;
+    if (window.map && typeof window.map.getZoom === 'function') {
+      var current = window.map.getZoom();
+      if (typeof current === 'number' && current > zoom) zoom = current;
     }
+    return zoom;
+  };
+
+  self.selectPortal = function (guid) {
+    var IITC = window.IITC;
     var drawn = window.portals && window.portals[guid];
-    if (drawn && window.IITC && IITC.portal && IITC.portal.display && typeof IITC.portal.display.renderDetails === 'function') {
+    if (drawn && IITC && IITC.portal && IITC.portal.display && typeof IITC.portal.display.renderDetails === 'function') {
       IITC.portal.display.renderDetails(guid);
       return;
     }
@@ -749,6 +769,27 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       return;
     }
     if (typeof window.renderPortalDetails === 'function') window.renderPortalDetails(guid);
+  };
+
+  self.jumpTo = function (guid, lat, lng) {
+    var latlng = [lat, lng];
+    if (self.isMobilePane()) {
+      self.minimizeMobile();
+      if (window.map && typeof window.map.invalidateSize === 'function') window.map.invalidateSize();
+      if (window.map && typeof window.map.setView === 'function') {
+        window.map.setView(latlng, self.mobilePortalZoom());
+      }
+      self.selectPortal(guid);
+      return;
+    }
+    if (window.map) {
+      if (typeof window.map.panTo === 'function') {
+        window.map.panTo(latlng);
+      } else if (typeof window.map.setView === 'function' && typeof window.map.getZoom === 'function') {
+        window.map.setView(latlng, window.map.getZoom());
+      }
+    }
+    self.selectPortal(guid);
   };
 
   self.exportCsv = function () {
@@ -809,6 +850,15 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
     var status = self.loadState;
     var toolbar = $('<div class="apl-toolbar"></div>');
+    if (self.isMobilePane()) {
+      toolbar.append(
+        $('<button type="button" class="apl-btn apl-minimize"></button>')
+          .text(self.t('minimize'))
+          .on('click', function () {
+            self.minimizeMobile();
+          })
+      );
+    }
     toolbar.append(
       $('<button type="button" class="apl-btn apl-refresh"></button>')
         .text(self.t('refresh'))
@@ -1194,18 +1244,36 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
     };
     self.renderTable(host);
     self.updateDialogTitle();
+    self.listReady = true;
+    self.mobileListStale = false;
+  };
+
+  self.restoreMobileList = function () {
+    if (!self.isMobilePane()) return;
+    self.ensureCss();
+    $('#areaportallist').remove();
+    var host = $('<div id="areaportallist" class="mobile"></div>').appendTo(document.body);
+    self.listHost = host;
+    self.renderTable(host);
+    self.updateDialogTitle();
   };
 
   self.onPaneChanged = function (pane) {
-    if (pane === 'plugin-area-portal-list') self.open(true);
-    else $('#areaportallist').remove();
+    if (pane === 'plugin-area-portal-list') {
+      if (self.listReady && !self.mobileListStale) self.restoreMobileList();
+      else self.open(true);
+      return;
+    }
+    if (self.isMobilePane()) $('#areaportallist').remove();
   };
 
   self.onDrawTools = function () {
-    // If the dialog is open, refresh quietly when shapes change
-    if ($('#areaportallist').length) {
-      self.open(true);
+    var listOpen = $('#areaportallist').length > 0;
+    if (!listOpen && self.isMobilePane()) {
+      self.mobileListStale = true;
+      return;
     }
+    if (listOpen) self.open(true);
   };
 
   self.setup = function () {
