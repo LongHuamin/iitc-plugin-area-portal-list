@@ -2,7 +2,7 @@
 // @id             iitc-plugin-area-portal-list@longhuamin
 // @name           IITC plugin: area-portal-list
 // @category       Info
-// @version        1.0.3
+// @version        1.0.4
 // @namespace      https://github.com/LongHuamin
 // @description    用 Draw Tools 圈选区域后，统计并列出圈内 portal（阵营、visited/captured/scout、钥匙），支持强制加载未显示的 portal 与 CSV 导出。兼容桌面端与 IITC Mobile。
 // @include        https://intel.ingress.com/*
@@ -575,7 +575,7 @@ module.exports = {
 window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
 (function (self) {
-  var VERSION = '1.0.3';
+  var VERSION = '1.0.4';
   var libs = self.libs; // injected by build: { geo, history, csv, portalData }
 
   var LANGS = {
@@ -887,13 +887,15 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
     });
   };
 
-  self.fetchTiles = async function (tileIds, onProgress) {
+  self.fetchTiles = async function (tileIds, onProgress, opts) {
+    opts = opts || {};
     var MAX_REQ = 5;
     var PER_REQ = 25;
     var MAX_RETRY = 5;
     var failed = [];
     var entitiesBuckets = [];
-    self.cancelFlag = false;
+    // A follow-up pass must not clear 取消 that was pressed during the previous pass.
+    if (!opts.continueLoad) self.cancelFlag = false;
 
     var queue = tileIds.slice();
     var retries = Object.create(null);
@@ -971,11 +973,78 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       });
     }
 
+    if (self.cancelFlag) {
+      for (var u = 0; u < queue.length; u++) markFinished(queue[u], true);
+    }
+
     return {
       entitiesBuckets: entitiesBuckets,
       failed: failed,
       cancelled: self.cancelFlag,
       done: Object.keys(finished).length,
+      total: total,
+    };
+  };
+
+  // After the in-request retries are exhausted, start one more pass for tiles
+  // that still failed. Tiles that already succeeded are not requested again.
+  self.tileAutoRetryRounds = 1;
+  self.tileRetryPauseMs = 400;
+
+  self.loadTiles = async function (tileIds, onProgress) {
+    var extraRounds = self.tileAutoRetryRounds;
+    if (extraRounds == null || extraRounds < 0) extraRounds = 1;
+    var pause = self.tileRetryPauseMs;
+    if (pause == null || pause < 0) pause = 400;
+    self.cancelFlag = false;
+    var buckets = [];
+    var pending = tileIds.slice();
+    var total = tileIds.length;
+    var round = 0;
+    var maxRounds = 1 + extraRounds;
+    var cancelled = false;
+
+    while (pending.length && round < maxRounds && !self.cancelFlag) {
+      if (round > 0) {
+        await new Promise(function (resolve) {
+          setTimeout(resolve, pause);
+        });
+        if (self.cancelFlag) {
+          cancelled = true;
+          break;
+        }
+      }
+      var succeededBefore = total - pending.length;
+      var result = await self.fetchTiles(
+        pending.slice(),
+        function (p) {
+          if (!onProgress) return;
+          var succeededNow = (p.done || 0) - (p.failed || 0);
+          if (succeededNow < 0) succeededNow = 0;
+          onProgress({
+            done: succeededBefore + succeededNow,
+            total: total,
+            failed: p.failed || 0,
+            queued: p.queued || 0,
+          });
+        },
+        { continueLoad: true }
+      );
+      if (result.entitiesBuckets && result.entitiesBuckets.length) {
+        buckets = buckets.concat(result.entitiesBuckets);
+      }
+      pending = (result.failed || []).slice();
+      cancelled = !!(result.cancelled || self.cancelFlag);
+      round++;
+      if (cancelled) break;
+    }
+
+    if (self.cancelFlag) cancelled = true;
+    return {
+      entitiesBuckets: buckets,
+      failed: pending,
+      cancelled: cancelled,
+      done: total - pending.length,
       total: total,
     };
   };
@@ -1025,7 +1094,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
     var fetchResult = null;
     if (tileIds.length && !opts.skipFetch) {
-      fetchResult = await self.fetchTiles(tileIds, opts.onProgress);
+      fetchResult = await self.loadTiles(tileIds, opts.onProgress);
       for (var i = 0; i < fetchResult.entitiesBuckets.length; i++) {
         self.ingestEntities(fetchResult.entitiesBuckets[i], tilePortals);
       }
