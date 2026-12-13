@@ -13,7 +13,7 @@
 window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
 (function (self) {
-  var VERSION = '1.0.5';
+  var VERSION = '1.0.6';
   var libs = self.libs; // injected by build: { geo, history, csv, portalData }
 
   var LANGS = {
@@ -1142,6 +1142,14 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
         title: self.t('title'),
         id: 'area-portal-list',
         width: 760,
+        // jQuery UI centers the dialog. Shift the default a bit right of that,
+        // and fit it so the whole window stays on screen.
+        position: {
+          my: 'center',
+          at: 'center+100 center',
+          of: window,
+          collision: 'fit',
+        },
       });
       // IITC dialog() sets the wrapper's draggable snap option to true.
       // Turn it off only on this dialog, including when the same id is opened again.

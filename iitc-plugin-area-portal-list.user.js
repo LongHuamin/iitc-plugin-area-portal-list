@@ -2,7 +2,7 @@
 // @id             iitc-plugin-area-portal-list@longhuamin
 // @name           IITC plugin: area-portal-list
 // @category       Info
-// @version        1.0.5
+// @version        1.0.6
 // @namespace      https://github.com/LongHuamin
 // @description    用 Draw Tools 圈选区域后，统计并列出圈内 portal（阵营、visited/captured/scout、钥匙），支持强制加载未显示的 portal 与 CSV 导出。兼容桌面端与 IITC Mobile。
 // @include        https://intel.ingress.com/*
@@ -575,7 +575,7 @@ module.exports = {
 window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
 (function (self) {
-  var VERSION = '1.0.5';
+  var VERSION = '1.0.6';
   var libs = self.libs; // injected by build: { geo, history, csv, portalData }
 
   var LANGS = {
@@ -1704,6 +1704,14 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
         title: self.t('title'),
         id: 'area-portal-list',
         width: 760,
+        // jQuery UI centers the dialog. Shift the default a bit right of that,
+        // and fit it so the whole window stays on screen.
+        position: {
+          my: 'center',
+          at: 'center+100 center',
+          of: window,
+          collision: 'fit',
+        },
       });
       // IITC dialog() sets the wrapper's draggable snap option to true.
       // Turn it off only on this dialog, including when the same id is opened again.

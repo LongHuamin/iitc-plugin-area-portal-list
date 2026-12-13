@@ -51,7 +51,7 @@ function loadPlugin() {
   // IITC core dialog.js does this on every non-modal dialog, including a reopen
   // of the same id (the previous dialog is destroyed and a new one is created):
   //   $wrapper.draggable('option', 'snap', true);
-  sandbox.window.dialog = function () {
+  sandbox.window.dialog = function (requested) {
     var options = { snap: false, scroll: false, containment: 'window' };
     var calls = [];
     var wrapper = {
@@ -74,7 +74,7 @@ function loadPlugin() {
         return dialog;
       },
     };
-    opens.push({ options: options, calls: calls, wrapper: wrapper });
+    opens.push({ options: options, calls: calls, wrapper: wrapper, requested: requested });
     return dialog;
   };
   vm.runInNewContext(wrapperSrc + '\nwrapper({});', sandbox, { timeout: 5000 });
@@ -108,6 +108,10 @@ function ok(cond, msg) {
 var session = loadPlugin();
 var first = session.plugin.open(true);
 ok(session.opens.length === 1, 'desktop open creates one dialog');
+var pos = session.opens[0].requested && session.opens[0].requested.position;
+ok(pos && pos.my === 'center' && pos.at === 'center+100 center', 'default position is 100px right of center');
+ok(pos && pos.collision === 'fit', 'default position keeps the dialog on screen');
+ok(pos && pos.at.indexOf('right') !== 0, 'default position is not flush to the right edge');
 ok(snapOf(session.opens[0]) === false, 'snap is false after the dialog opens');
 ok(session.opens[0].options.scroll === false, 'scroll option left as IITC set it');
 ok(session.opens[0].options.containment === 'window', 'containment left as IITC set it');
@@ -124,6 +128,7 @@ ok(
 
 var second = session.plugin.open(true);
 ok(session.opens.length === 2, 'reopen creates a new dialog');
+ok(session.opens[1].requested.position.at === 'center+100 center', 'reopen uses the same default position');
 ok(session.opens[0].wrapper !== session.opens[1].wrapper, 'reopen is a different dialog widget');
 ok(snapOf(session.opens[1]) === false, 'snap is false after the dialog is reopened');
 ok(session.opens[0].options.snap === false, 'the first dialog was also left with snap false');
