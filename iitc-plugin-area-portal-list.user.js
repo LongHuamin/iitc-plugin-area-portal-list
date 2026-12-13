@@ -2,7 +2,7 @@
 // @id             iitc-plugin-area-portal-list@longhuamin
 // @name           IITC plugin: area-portal-list
 // @category       Info
-// @version        1.0.1
+// @version        1.0.2
 // @namespace      https://github.com/LongHuamin
 // @description    用 Draw Tools 圈选区域后，统计并列出圈内 portal（阵营、visited/captured/scout、钥匙），支持强制加载未显示的 portal 与 CSV 导出。兼容桌面端与 IITC Mobile。
 // @include        https://intel.ingress.com/*
@@ -298,13 +298,19 @@ function escapeCsvCell(val) {
   return s;
 }
 
+// U+FEFF is the UTF-8 BOM once the string is encoded. Excel uses it to choose UTF-8
+// instead of the system code page. Numbers ignores it. IITC.utils.exportFile passes
+// this string to new Blob([text]), and a DOMString Blob part is always UTF-8, so the
+// marker is the bytes EF BB BF in the downloaded file.
+var UTF8_BOM = '\uFEFF';
+
 function buildCsv(headers, rows) {
   var lines = [];
   lines.push(headers.map(escapeCsvCell).join(','));
   for (var i = 0; i < rows.length; i++) {
     lines.push(rows[i].map(escapeCsvCell).join(','));
   }
-  return lines.join('\r\n') + '\r\n';
+  return UTF8_BOM + lines.join('\r\n') + '\r\n';
 }
 
 module.exports = {
@@ -487,6 +493,33 @@ function portalApGainMaths(resCount, linkCount, fieldCount, teamId) {
   };
 }
 
+var FACTION_FILTERS = {
+  Neutral: TEAM_NONE,
+  Resistance: TEAM_RES,
+  Enlightened: TEAM_ENL,
+  __MACHINA__: TEAM_MAC,
+};
+
+function toggleFactionFilter(current, faction) {
+  if (!Object.prototype.hasOwnProperty.call(FACTION_FILTERS, faction)) return current == null ? null : current;
+  if (current === faction) return null;
+  return faction;
+}
+
+function rowsForFaction(rows, faction) {
+  var out = [];
+  var i;
+  if (!Object.prototype.hasOwnProperty.call(FACTION_FILTERS, faction)) {
+    for (i = 0; i < rows.length; i++) out.push(rows[i]);
+    return out;
+  }
+  var teamId = FACTION_FILTERS[faction];
+  for (i = 0; i < rows.length; i++) {
+    if (rows[i] && rows[i].teamId === teamId) out.push(rows[i]);
+  }
+  return out;
+}
+
 function filterInsideShapes(portals, shapes) {
   var geo = require('./geo');
   var out = [];
@@ -514,6 +547,8 @@ module.exports = {
   dedupeByGuid: dedupeByGuid,
   portalApGainMaths: portalApGainMaths,
   filterInsideShapes: filterInsideShapes,
+  toggleFactionFilter: toggleFactionFilter,
+  rowsForFaction: rowsForFaction,
   SUMMARY_LEN: SUMMARY_LEN,
   DETAILED_LEN: DETAILED_LEN,
   EXTENDED_LEN: EXTENDED_LEN,
@@ -540,7 +575,7 @@ module.exports = {
 window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
 (function (self) {
-  var VERSION = '1.0.1';
+  var VERSION = '1.0.2';
   var libs = self.libs; // injected by build: { geo, history, csv, portalData }
 
   var LANGS = {
@@ -590,6 +625,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
   self.cancelFlag = false;
   self.loadState = null; // { done, total, failed, cancelled }
   self.rows = [];
+  self.factionFilter = null;
   self.linkCounts = Object.create(null);
   self.fieldCounts = Object.create(null);
 
@@ -1221,7 +1257,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
     var counts = self.counts(self.rows);
     var filters = $('<div class="filters"></div>');
-    function addFilter(label, nameClass, countKey) {
+    function addFilter(label, nameClass, countKey, faction) {
       var name = $('<div class="name ' + nameClass + '"></div>').text(label + ':');
       var count = $('<div class="count ' + nameClass + '"></div>');
       if (countKey === 'all') {
@@ -1231,18 +1267,32 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
         var pct = counts.all ? Math.round((n / counts.all) * 100) : 0;
         count.text(n + ' (' + pct + '%)');
       }
+      if (faction) {
+        name.addClass('apl-faction');
+        count.addClass('apl-faction');
+        if (self.factionFilter === countKey) {
+          name.addClass('apl-faction-on');
+          count.addClass('apl-faction-on');
+        }
+        var onClick = function () {
+          self.factionFilter = libs.portalData.toggleFactionFilter(self.factionFilter, countKey);
+          self.renderTable(container);
+        };
+        name.on('click', onClick);
+        count.on('click', onClick);
+      }
       filters.append(name).append(count);
     }
-    addFilter('Neutral', 'filterNeu', 'Neutral');
-    addFilter('Resistance', 'filterRes', 'Resistance');
-    addFilter('Enlightened', 'filterEnl', 'Enlightened');
-    addFilter('__MACHINA__', 'filterMac', '__MACHINA__');
-    addFilter('Visited', 'filterVis', 'Visited');
-    addFilter('Captured', 'filterCap', 'Captured');
-    addFilter('Scout Controlled', 'filterSco', 'Scout Controlled');
+    addFilter('Neutral', 'filterNeu', 'Neutral', true);
+    addFilter('Resistance', 'filterRes', 'Resistance', true);
+    addFilter('Enlightened', 'filterEnl', 'Enlightened', true);
+    addFilter('__MACHINA__', 'filterMac', '__MACHINA__', true);
+    addFilter('Visited', 'filterVis', 'Visited', false);
+    addFilter('Captured', 'filterCap', 'Captured', false);
+    addFilter('Scout Controlled', 'filterSco', 'Scout Controlled', false);
     $root.append(filters);
 
-    var sorted = self.sortRows(self.rows);
+    var sorted = self.sortRows(libs.portalData.rowsForFaction(self.rows, self.factionFilter));
     var tableDiv = $('<div class="table-container"></div>');
     var table = $('<table class="portals"></table>');
     var thead = $('<thead></thead>');
@@ -1341,6 +1391,8 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       '#areaportallist .filters{display:grid;grid-template-columns:1fr auto 1fr auto 1fr auto 1fr auto;grid-gap:1px;}' +
       '#areaportallist .filters div{padding:0.2em 0.3em;overflow:hidden;text-overflow:ellipsis;background-color:#0005;white-space:nowrap;}' +
       '#areaportallist .filters .count{text-align:right;}' +
+      '#areaportallist .filters .apl-faction{cursor:pointer;}' +
+      '#areaportallist .filters .apl-faction-on{box-shadow:inset 0 0 0 2px #ffce00;}' +
       '#areaportallist .filters .filterNeu{background-color:#666;}' +
       '#areaportallist .filters .filterVis.name:before,#areaportallist .filters .filterCap.name:before,#areaportallist .filters .filterSco.name:before{content:"";display:inline-block;width:11px;height:11px;border-radius:6px;margin:auto;margin-right:0.2em;vertical-align:-8%;}' +
       '#areaportallist .filters .filterVis.name:before{background-color:yellow;}' +

@@ -125,6 +125,49 @@ ok(portalData.teamAbbrev(2) === 'Enl', 'Enl abbrev');
 var ap = portalData.portalApGainMaths(8, 2, 1, portalData.TEAM_ENL);
 ok(ap.enemyAp > 0 && ap.destroyAp === 8 * 75 + 2 * 187 + 750, 'AP maths');
 
+console.log('9. faction filter toggle');
+var toggle = portalData.toggleFactionFilter;
+ok(toggle(null, 'Enlightened') === 'Enlightened', 'click Enlightened filters to that faction');
+ok(toggle('Enlightened', 'Enlightened') === null, 'clicking the same faction clears the filter');
+ok(toggle('Enlightened', 'Resistance') === 'Resistance', 'clicking another faction switches the filter');
+ok(toggle('Neutral', 'Neutral') === null, 'clicking Neutral again shows all');
+ok(toggle(null, 'Neutral') === 'Neutral', 'click Neutral');
+ok(toggle('Resistance', '__MACHINA__') === '__MACHINA__', 'switch to MACHINA');
+ok(toggle('Enlightened', 'Visited') === 'Enlightened', 'Visited is not a faction filter');
+ok(toggle('Enlightened', 'Captured') === 'Enlightened', 'Captured is not a faction filter');
+ok(toggle('Enlightened', 'Scout Controlled') === 'Enlightened', 'Scout Controlled is not a faction filter');
+var sample = [
+  { teamId: 0, title: 'n' },
+  { teamId: 2, title: 'e1' },
+  { teamId: 2, title: 'e2' },
+  { teamId: 1, title: 'r' },
+  { teamId: 3, title: 'm' },
+];
+var onlyEnl = portalData.rowsForFaction(sample, 'Enlightened');
+ok(onlyEnl.length === 2 && onlyEnl[0].title === 'e1' && onlyEnl[1].title === 'e2', 'list shows only Enlightened');
+ok(sample.length === 5, 'source list stays the whole area');
+ok(portalData.rowsForFaction(sample, null).length === 5, 'cleared filter shows every faction');
+ok(portalData.rowsForFaction(sample, 'Visited').length === 5, 'history key does not filter rows');
+var numbers = onlyEnl.map(function (_row, i) { return i + 1; });
+ok(numbers.join(',') === '1,2', 'visible row numbers are sequential');
+var onlyMac = portalData.rowsForFaction(sample, '__MACHINA__');
+ok(onlyMac.length === 1 && onlyMac[0].title === 'm', 'MACHINA filter');
+
+console.log('10. Excel UTF-8 BOM');
+var zhName = '柳州民族宾馆牌坊';
+var zhCsv = csv.buildCsv(['Portal Name'], [[zhName]]);
+ok(zhCsv.charCodeAt(0) === 0xFEFF, 'csv string starts with U+FEFF');
+ok(zhCsv.indexOf(zhName) > 0, 'chinese portal name is in the csv text');
+// IITC.utils.exportFile → saveAs → new Blob([text], { type }).
+// A DOMString Blob part is encoded as UTF-8. The MIME type is not stored in the file.
+var bytes = Buffer.from(zhCsv, 'utf8');
+ok(bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf, 'download bytes start with EF BB BF');
+ok(bytes.slice(3).toString('utf8').indexOf(zhName) !== -1, 'bytes after the BOM are UTF-8');
+var bare = Buffer.from(zhCsv.slice(1), 'utf8');
+var gbk = new TextDecoder('gbk').decode(bare);
+ok(gbk.indexOf(zhName) === -1, 'without a BOM, GBK decoding is not the portal name');
+ok(new TextDecoder('utf-8').decode(bytes).indexOf(zhName) !== -1, 'UTF-8 decoding keeps the portal name');
+
 console.log('---');
 console.log('passed=' + passed + ' failed=' + failed);
 process.exit(failed ? 1 : 0);

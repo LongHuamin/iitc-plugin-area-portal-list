@@ -163,6 +163,33 @@ function portalApGainMaths(resCount, linkCount, fieldCount, teamId) {
   };
 }
 
+var FACTION_FILTERS = {
+  Neutral: TEAM_NONE,
+  Resistance: TEAM_RES,
+  Enlightened: TEAM_ENL,
+  __MACHINA__: TEAM_MAC,
+};
+
+function toggleFactionFilter(current, faction) {
+  if (!Object.prototype.hasOwnProperty.call(FACTION_FILTERS, faction)) return current == null ? null : current;
+  if (current === faction) return null;
+  return faction;
+}
+
+function rowsForFaction(rows, faction) {
+  var out = [];
+  var i;
+  if (!Object.prototype.hasOwnProperty.call(FACTION_FILTERS, faction)) {
+    for (i = 0; i < rows.length; i++) out.push(rows[i]);
+    return out;
+  }
+  var teamId = FACTION_FILTERS[faction];
+  for (i = 0; i < rows.length; i++) {
+    if (rows[i] && rows[i].teamId === teamId) out.push(rows[i]);
+  }
+  return out;
+}
+
 function filterInsideShapes(portals, shapes) {
   var geo = require('./geo');
   var out = [];
@@ -190,6 +217,8 @@ module.exports = {
   dedupeByGuid: dedupeByGuid,
   portalApGainMaths: portalApGainMaths,
   filterInsideShapes: filterInsideShapes,
+  toggleFactionFilter: toggleFactionFilter,
+  rowsForFaction: rowsForFaction,
   SUMMARY_LEN: SUMMARY_LEN,
   DETAILED_LEN: DETAILED_LEN,
   EXTENDED_LEN: EXTENDED_LEN,

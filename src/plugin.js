@@ -13,7 +13,7 @@
 window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
 (function (self) {
-  var VERSION = '1.0.1';
+  var VERSION = '1.0.2';
   var libs = self.libs; // injected by build: { geo, history, csv, portalData }
 
   var LANGS = {
@@ -63,6 +63,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
   self.cancelFlag = false;
   self.loadState = null; // { done, total, failed, cancelled }
   self.rows = [];
+  self.factionFilter = null;
   self.linkCounts = Object.create(null);
   self.fieldCounts = Object.create(null);
 
@@ -694,7 +695,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
     var counts = self.counts(self.rows);
     var filters = $('<div class="filters"></div>');
-    function addFilter(label, nameClass, countKey) {
+    function addFilter(label, nameClass, countKey, faction) {
       var name = $('<div class="name ' + nameClass + '"></div>').text(label + ':');
       var count = $('<div class="count ' + nameClass + '"></div>');
       if (countKey === 'all') {
@@ -704,18 +705,32 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
         var pct = counts.all ? Math.round((n / counts.all) * 100) : 0;
         count.text(n + ' (' + pct + '%)');
       }
+      if (faction) {
+        name.addClass('apl-faction');
+        count.addClass('apl-faction');
+        if (self.factionFilter === countKey) {
+          name.addClass('apl-faction-on');
+          count.addClass('apl-faction-on');
+        }
+        var onClick = function () {
+          self.factionFilter = libs.portalData.toggleFactionFilter(self.factionFilter, countKey);
+          self.renderTable(container);
+        };
+        name.on('click', onClick);
+        count.on('click', onClick);
+      }
       filters.append(name).append(count);
     }
-    addFilter('Neutral', 'filterNeu', 'Neutral');
-    addFilter('Resistance', 'filterRes', 'Resistance');
-    addFilter('Enlightened', 'filterEnl', 'Enlightened');
-    addFilter('__MACHINA__', 'filterMac', '__MACHINA__');
-    addFilter('Visited', 'filterVis', 'Visited');
-    addFilter('Captured', 'filterCap', 'Captured');
-    addFilter('Scout Controlled', 'filterSco', 'Scout Controlled');
+    addFilter('Neutral', 'filterNeu', 'Neutral', true);
+    addFilter('Resistance', 'filterRes', 'Resistance', true);
+    addFilter('Enlightened', 'filterEnl', 'Enlightened', true);
+    addFilter('__MACHINA__', 'filterMac', '__MACHINA__', true);
+    addFilter('Visited', 'filterVis', 'Visited', false);
+    addFilter('Captured', 'filterCap', 'Captured', false);
+    addFilter('Scout Controlled', 'filterSco', 'Scout Controlled', false);
     $root.append(filters);
 
-    var sorted = self.sortRows(self.rows);
+    var sorted = self.sortRows(libs.portalData.rowsForFaction(self.rows, self.factionFilter));
     var tableDiv = $('<div class="table-container"></div>');
     var table = $('<table class="portals"></table>');
     var thead = $('<thead></thead>');
@@ -814,6 +829,8 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       '#areaportallist .filters{display:grid;grid-template-columns:1fr auto 1fr auto 1fr auto 1fr auto;grid-gap:1px;}' +
       '#areaportallist .filters div{padding:0.2em 0.3em;overflow:hidden;text-overflow:ellipsis;background-color:#0005;white-space:nowrap;}' +
       '#areaportallist .filters .count{text-align:right;}' +
+      '#areaportallist .filters .apl-faction{cursor:pointer;}' +
+      '#areaportallist .filters .apl-faction-on{box-shadow:inset 0 0 0 2px #ffce00;}' +
       '#areaportallist .filters .filterNeu{background-color:#666;}' +
       '#areaportallist .filters .filterVis.name:before,#areaportallist .filters .filterCap.name:before,#areaportallist .filters .filterSco.name:before{content:"";display:inline-block;width:11px;height:11px;border-radius:6px;margin:auto;margin-right:0.2em;vertical-align:-8%;}' +
       '#areaportallist .filters .filterVis.name:before{background-color:yellow;}' +
