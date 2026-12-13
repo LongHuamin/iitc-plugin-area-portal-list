@@ -2,7 +2,7 @@
 // @id             iitc-plugin-area-portal-list@longhuamin
 // @name           IITC plugin: area-portal-list
 // @category       Info
-// @version        1.0.2
+// @version        1.0.3
 // @namespace      https://github.com/LongHuamin
 // @description    用 Draw Tools 圈选区域后，统计并列出圈内 portal（阵营、visited/captured/scout、钥匙），支持强制加载未显示的 portal 与 CSV 导出。兼容桌面端与 IITC Mobile。
 // @include        https://intel.ingress.com/*
@@ -575,7 +575,7 @@ module.exports = {
 window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
 (function (self) {
-  var VERSION = '1.0.2';
+  var VERSION = '1.0.3';
   var libs = self.libs; // injected by build: { geo, history, csv, portalData }
 
   var LANGS = {
@@ -1366,6 +1366,20 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
     $root.append($('<div class="apl-disclaimer"></div>').text(self.t('clickHint') + ' ' + self.t('keysHint')));
   };
 
+  self.disableDialogSnap = function (dialog) {
+    if (!dialog || typeof dialog.dialog !== 'function') return;
+    var wrapper;
+    try {
+      wrapper = dialog.dialog('widget');
+    } catch (e) {
+      return;
+    }
+    if (!wrapper || typeof wrapper.draggable !== 'function') return;
+    try {
+      wrapper.draggable('option', 'snap', false);
+    } catch (e2) {}
+  };
+
   self.updateDialogTitle = function () {
     var n = self.rows.length;
     var title = self.t('title') + ': ' + n + ' ' + self.t('portals');
@@ -1441,13 +1455,16 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       if ($('#areaportallist').length && !forceReload && self.rows.length) {
         // keep open; still reload below when forceReload
       }
-      window.dialog({
+      var dlg = window.dialog({
         html: $('<div id="areaportallist"></div>'),
         dialogClass: 'ui-dialog-areaportallist',
         title: self.t('title'),
         id: 'area-portal-list',
         width: 760,
       });
+      // IITC dialog() sets the wrapper's draggable snap option to true.
+      // Turn it off only on this dialog, including when the same id is opened again.
+      self.disableDialogSnap(dlg);
       host = $('#areaportallist');
     }
 
