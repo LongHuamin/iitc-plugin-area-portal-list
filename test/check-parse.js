@@ -20,8 +20,16 @@ if (s.indexOf('getEntities') < 0) {
   console.error('missing getEntities');
   process.exit(1);
 }
-if (s.indexOf('zoomToAndShow') < 0) {
-  console.error('missing zoomToAndShow');
+if (s.indexOf('panTo') < 0) {
+  console.error('missing panTo');
+  process.exit(1);
+}
+if (s.indexOf('renderDetails') < 0 && s.indexOf('renderPortalDetails') < 0) {
+  console.error('missing portal select');
+  process.exit(1);
+}
+if (s.indexOf('zoomToAndShow') >= 0 || s.indexOf('DEFAULT_ZOOM') >= 0) {
+  console.error('list click still changes zoom');
   process.exit(1);
 }
 // Evaluate wrapper declaration in a sandbox with stubs

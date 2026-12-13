@@ -5,7 +5,7 @@ var fs = require('fs');
 var path = require('path');
 
 var root = __dirname;
-var version = '1.0.0';
+var version = '1.0.1';
 var outName = 'iitc-plugin-area-portal-list.user.js';
 var metaName = 'iitc-plugin-area-portal-list.meta.js';
 var updateURL = 'https://raw.githubusercontent.com/LongHuamin/iitc-plugin-area-portal-list/main/iitc-plugin-area-portal-list.meta.js';

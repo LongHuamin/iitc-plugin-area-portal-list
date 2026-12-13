@@ -2,7 +2,7 @@
 // @id             iitc-plugin-area-portal-list@longhuamin
 // @name           IITC plugin: area-portal-list
 // @category       Info
-// @version        1.0.0
+// @version        1.0.1
 // @namespace      https://github.com/LongHuamin
 // @description    用 Draw Tools 圈选区域后，统计并列出圈内 portal（阵营、visited/captured/scout、钥匙），支持强制加载未显示的 portal 与 CSV 导出。兼容桌面端与 IITC Mobile。
 // @include        https://intel.ingress.com/*
@@ -540,13 +540,13 @@ module.exports = {
 window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
 (function (self) {
-  var VERSION = '1.0.0';
+  var VERSION = '1.0.1';
   var libs = self.libs; // injected by build: { geo, history, csv, portalData }
 
   var LANGS = {
     zh: {
-      title: '区域 Portal 列表',
-      toolbox: '区域 Portal 列表',
+      title: 'Area Portal List',
+      toolbox: 'Area Portal List',
       toolboxTitle: '统计 Draw Tools 圈选区域内的 portal',
       noDrawTools: '请先安装并启用 Draw Tools 插件。',
       noShapes: '请先用 Draw Tools 画多边形、圆形或矩形。',
@@ -564,8 +564,8 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       clickHint: '点击名称跳转到地图并选中该 portal。',
     },
     en: {
-      title: 'Area portal list',
-      toolbox: 'Area portal list',
+      title: 'Area Portal List',
+      toolbox: 'Area Portal List',
       toolboxTitle: 'List portals inside Draw Tools shapes',
       noDrawTools: 'Please install and enable the Draw Tools plugin.',
       noShapes: 'Draw a polygon, circle, or rectangle with Draw Tools first.',
@@ -580,7 +580,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       empty: 'No portals inside the area.',
       portals: 'portals',
       keysHint: 'Keys column uses Keys or Live Inventory; empty if neither is installed.',
-      clickHint: 'Click a name to zoom to and select that portal.',
+      clickHint: 'Click a name to pan to and select that portal.',
     },
   };
 
@@ -1084,13 +1084,28 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
   };
 
   self.jumpTo = function (guid, lat, lng) {
-    if (window.IITC && IITC.portal && IITC.portal.zoomToAndShow) {
-      IITC.portal.zoomToAndShow(guid, [lat, lng]);
+    var latlng = [lat, lng];
+    if (window.map) {
+      if (typeof window.map.panTo === 'function') {
+        window.map.panTo(latlng);
+      } else if (typeof window.map.setView === 'function' && typeof window.map.getZoom === 'function') {
+        window.map.setView(latlng, window.map.getZoom());
+      }
+    }
+    var drawn = window.portals && window.portals[guid];
+    if (drawn && window.IITC && IITC.portal && IITC.portal.display && typeof IITC.portal.display.renderDetails === 'function') {
+      IITC.portal.display.renderDetails(guid);
       return;
     }
-    // legacy fallback
-    if (window.map) window.map.setView([lat, lng], window.DEFAULT_ZOOM || 15);
-    if (window.renderPortalDetails) window.renderPortalDetails(guid);
+    if (drawn && typeof window.renderPortalDetails === 'function') {
+      window.renderPortalDetails(guid);
+      return;
+    }
+    if (window.IITC && IITC.portal && typeof IITC.portal.selectWhenLoadedByGuid === 'function') {
+      IITC.portal.selectWhenLoadedByGuid(guid);
+      return;
+    }
+    if (typeof window.renderPortalDetails === 'function') window.renderPortalDetails(guid);
   };
 
   self.exportCsv = function () {
