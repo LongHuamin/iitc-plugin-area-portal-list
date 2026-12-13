@@ -13,7 +13,7 @@
 window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
 (function (self) {
-  var VERSION = '1.0.7';
+  var VERSION = '1.0.8';
   var libs = self.libs; // injected by build: { geo, history, csv, portalData }
 
   var LANGS = {
@@ -31,7 +31,6 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       exportCsv: '导出 CSV',
       refresh: '刷新',
       reloadFailed: '重载',
-      minimize: '最小化',
       lang: 'EN',
       empty: '圈内没有 portal。',
       portals: '个 portal',
@@ -52,7 +51,6 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       exportCsv: 'Export CSV',
       refresh: 'Refresh',
       reloadFailed: '重载',
-      minimize: 'Minimize',
       lang: '中文',
       empty: 'No portals inside the area.',
       portals: 'portals',
@@ -75,6 +73,8 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
   self.listHost = null;
   self.listReady = false;
   self.mobileListStale = false;
+  self.mobileMinimized = false;
+  self.mobileClosed = true;
   self._loadGen = 0;
   self.factionFilter = null;
   self.linkCounts = Object.create(null);
@@ -739,9 +739,112 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
     else if (window.app && typeof window.app.switchToPane === 'function') window.app.switchToPane('map');
   };
 
+  self.ensureMobilePanel = function () {
+    if (!document || !document.body || typeof document.createElement !== 'function' || typeof document.body.appendChild !== 'function') {
+      return null;
+    }
+    var panel = document.getElementById ? document.getElementById('apl-mobile-panel') : null;
+    if (panel) return panel;
+    panel = document.createElement('div');
+    panel.id = 'apl-mobile-panel';
+    panel.className = 'apl-mobile-panel';
+    var bar = document.createElement('div');
+    bar.className = 'apl-mobile-bar';
+    var title = document.createElement('div');
+    title.className = 'apl-mobile-title';
+    var name = document.createElement('span');
+    name.className = 'apl-mobile-name';
+    name.textContent = 'Area Portal List';
+    var ver = document.createElement('span');
+    ver.className = 'apl-mobile-ver';
+    ver.textContent = VERSION;
+    title.appendChild(name);
+    title.appendChild(ver);
+    function iconBtn(action, text) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'apl-mobile-icon';
+      b.setAttribute('data-apl', action);
+      b.textContent = text;
+      b.addEventListener('click', function (e) {
+        if (e && e.preventDefault) e.preventDefault();
+        if (e && e.stopPropagation) e.stopPropagation();
+        if (action === 'expand') self.expandMobile();
+        else if (action === 'min') self.minimizeMobile();
+        else if (action === 'close') self.closeMobile();
+      });
+      return b;
+    }
+    bar.appendChild(title);
+    bar.appendChild(iconBtn('expand', '+'));
+    bar.appendChild(iconBtn('min', '−'));
+    bar.appendChild(iconBtn('close', '×'));
+    var body = document.createElement('div');
+    body.id = 'apl-mobile-body';
+    body.className = 'apl-mobile-body';
+    panel.appendChild(bar);
+    panel.appendChild(body);
+    document.body.appendChild(panel);
+    return panel;
+  };
+
+  self.setMobileChrome = function (mode) {
+    if (!self.isMobilePane()) return;
+    if (mode === 'closed') {
+      self.mobileMinimized = false;
+      self.mobileClosed = true;
+      var gone = document.getElementById && document.getElementById('apl-mobile-panel');
+      if (gone && gone.style) gone.style.display = 'none';
+      return;
+    }
+    var panel = self.ensureMobilePanel();
+    self.mobileClosed = false;
+    self.mobileMinimized = mode === 'min';
+    if (!panel) return;
+    if (panel.style) panel.style.display = 'flex';
+    if (panel.classList && panel.classList.toggle) panel.classList.toggle('apl-mobile-min', mode === 'min');
+    else panel.className = 'apl-mobile-panel' + (mode === 'min' ? ' apl-mobile-min' : '');
+  };
+
+  self.mountMobileList = function () {
+    if (!self.isMobilePane()) return;
+    self.ensureCss();
+    var panel = self.ensureMobilePanel();
+    if (!panel) return;
+    var body = document.getElementById('apl-mobile-body');
+    var host = document.getElementById('areaportallist');
+    if (!host || host.parentNode !== body) {
+      if (host && host.parentNode && host.parentNode.removeChild) host.parentNode.removeChild(host);
+      host = document.createElement('div');
+      host.id = 'areaportallist';
+      host.className = 'mobile';
+      if (body && body.appendChild) body.appendChild(host);
+    }
+    self.listHost = host;
+    self.renderTable(host);
+    self.updateDialogTitle();
+  };
+
   self.minimizeMobile = function () {
     if (!self.isMobilePane()) return;
+    self.setMobileChrome('min');
     self.showMap();
+  };
+
+  self.expandMobile = function () {
+    if (!self.isMobilePane()) return;
+    if (!self.listReady || self.mobileListStale) {
+      self.open(true);
+      return;
+    }
+    self.mountMobileList();
+    self.setMobileChrome('open');
+    self.showMap();
+  };
+
+  self.closeMobile = function () {
+    if (!self.isMobilePane()) return;
+    self.setMobileChrome('closed');
   };
 
   self.mobilePortalZoom = function () {
@@ -850,15 +953,6 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
     var status = self.loadState;
     var toolbar = $('<div class="apl-toolbar"></div>');
-    if (self.isMobilePane()) {
-      toolbar.append(
-        $('<button type="button" class="apl-btn apl-minimize"></button>')
-          .text(self.t('minimize'))
-          .on('click', function () {
-            self.minimizeMobile();
-          })
-      );
-    }
     toolbar.append(
       $('<button type="button" class="apl-btn apl-refresh"></button>')
         .text(self.t('refresh'))
@@ -1061,7 +1155,16 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
   self.ensureCss = function () {
     if (document.getElementById('area-portal-list-css')) return;
     var css =
-      '#areaportallist.mobile{background:transparent;border:0;height:100%;width:100%;left:0;top:0;position:absolute;overflow:auto;}' +
+      '#areaportallist.mobile{position:static;width:100%;height:auto;max-height:min(62vh,calc(100vh - 150px));left:auto;top:auto;overflow:auto;background:transparent;}' +
+      '#apl-mobile-panel{position:fixed;z-index:5000;left:8px;right:8px;bottom:max(28px,env(safe-area-inset-bottom,0px));display:none;flex-direction:column;max-height:min(72vh,calc(100vh - 72px));background:#e7f6ef;color:#163028;border:1px solid rgba(20,120,100,.35);border-radius:14px;box-shadow:0 8px 24px rgba(0,0,0,.28);overflow:hidden;font:14px/1.4 Roboto,"Noto Sans SC",sans-serif;}' +
+      '#apl-mobile-panel.apl-mobile-min{max-height:none;}' +
+      '#apl-mobile-panel.apl-mobile-min .apl-mobile-body{display:none;}' +
+      '#apl-mobile-panel .apl-mobile-bar{display:flex;align-items:center;gap:6px;padding:8px 10px;}' +
+      '#apl-mobile-panel .apl-mobile-title{flex:1;min-width:0;display:flex;align-items:baseline;gap:6px;}' +
+      '#apl-mobile-panel .apl-mobile-name{font-weight:700;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+      '#apl-mobile-panel .apl-mobile-ver{font-size:12px;font-weight:600;color:#5c6b68;white-space:nowrap;}' +
+      '#apl-mobile-panel .apl-mobile-icon{appearance:none;border:0;background:rgba(0,0,0,.08);color:#163028;width:36px;height:36px;border-radius:8px;font-size:20px;line-height:36px;padding:0;cursor:pointer;flex:0 0 auto;}' +
+      '#apl-mobile-panel .apl-mobile-body{min-height:0;overflow:auto;-webkit-overflow-scrolling:touch;}' +
       '#areaportallist table{margin-top:5px;border-collapse:collapse;empty-cells:show;width:100%;clear:both;}' +
       '#areaportallist table td,#areaportallist table th{background-color:#1b415e;border-bottom:1px solid #0b314e;color:#fff;padding:3px;white-space:nowrap;vertical-align:middle;}' +
       '#areaportallist table th{text-align:center;}' +
@@ -1179,9 +1282,21 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
     }
 
     var host;
-    if (window.useAppPanes && window.useAppPanes()) {
-      $('#areaportallist').remove();
-      host = $('<div id="areaportallist" class="mobile"></div>').appendTo(document.body);
+    if (self.isMobilePane()) {
+      self.mobileClosed = false;
+      self.mobileMinimized = false;
+      self.ensureMobilePanel();
+      var body = document.getElementById('apl-mobile-body');
+      host = document.getElementById('areaportallist');
+      if (!host || (body && host.parentNode !== body)) {
+        if (host && host.parentNode && host.parentNode.removeChild) host.parentNode.removeChild(host);
+        host = document.createElement('div');
+        host.id = 'areaportallist';
+        host.className = 'mobile';
+        if (body && body.appendChild) body.appendChild(host);
+      }
+      self.setMobileChrome('open');
+      self.showMap();
     } else {
       if ($('#areaportallist').length && !forceReload && self.rows.length) {
         // keep open; still reload below when forceReload
@@ -1248,27 +1363,17 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
     self.mobileListStale = false;
   };
 
-  self.restoreMobileList = function () {
-    if (!self.isMobilePane()) return;
-    self.ensureCss();
-    $('#areaportallist').remove();
-    var host = $('<div id="areaportallist" class="mobile"></div>').appendTo(document.body);
-    self.listHost = host;
-    self.renderTable(host);
-    self.updateDialogTitle();
-  };
-
   self.onPaneChanged = function (pane) {
+    if (!self.isMobilePane()) return;
     if (pane === 'plugin-area-portal-list') {
-      if (self.listReady && !self.mobileListStale) self.restoreMobileList();
+      if (self.listReady && !self.mobileListStale) self.expandMobile();
       else self.open(true);
-      return;
     }
-    if (self.isMobilePane()) $('#areaportallist').remove();
   };
 
   self.onDrawTools = function () {
-    var listOpen = $('#areaportallist').length > 0;
+    var mobileSheetOpen = self.isMobilePane() && self.listReady && !self.mobileMinimized && !self.mobileClosed;
+    var listOpen = mobileSheetOpen || (!self.isMobilePane() && $('#areaportallist').length > 0);
     if (!listOpen && self.isMobilePane()) {
       self.mobileListStale = true;
       return;

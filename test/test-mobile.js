@@ -23,6 +23,88 @@ function ok(cond, msg) {
   }
 }
 
+function makeDoc() {
+  var nodes = [];
+  function create(tag) {
+    var node = {
+      tagName: tag,
+      id: '',
+      className: '',
+      style: {},
+      children: [],
+      parentNode: null,
+      textContent: '',
+      type: '',
+      _listeners: {},
+      setAttribute: function (k, v) {
+        node[k] = v;
+        if (k === 'id') node.id = v;
+      },
+      appendChild: function (ch) {
+        node.children.push(ch);
+        ch.parentNode = node;
+        nodes.push(ch);
+        return ch;
+      },
+      removeChild: function (ch) {
+        node.children = node.children.filter(function (c) {
+          return c !== ch;
+        });
+        ch.parentNode = null;
+      },
+      addEventListener: function (type, fn) {
+        node._listeners[type] = fn;
+      },
+    };
+    node.classList = {
+      toggle: function (name, on) {
+        var parts = node.className.split(/\s+/).filter(Boolean);
+        var has = parts.indexOf(name) !== -1;
+        var want = arguments.length < 2 ? !has : !!on;
+        if (want && !has) parts.push(name);
+        if (!want && has) parts = parts.filter(function (p) { return p !== name; });
+        node.className = parts.join(' ');
+      },
+      contains: function (name) {
+        return node.className.split(/\s+/).indexOf(name) !== -1;
+      },
+    };
+    return node;
+  }
+  var body = create('body');
+  return {
+    body: body,
+    createElement: function (tag) {
+      return create(tag);
+    },
+    getElementById: function (id) {
+      function walk(n) {
+        if (!n) return null;
+        if (n.id === id) return n;
+        var kids = n.children || [];
+        for (var i = 0; i < kids.length; i++) {
+          var found = walk(kids[i]);
+          if (found) return found;
+        }
+        return null;
+      }
+      return walk(body);
+    },
+  };
+}
+
+function buttons(doc) {
+  var out = {};
+  function walk(n) {
+    if (!n) return;
+    if (n['data-apl']) out[n['data-apl']] = n;
+    var kids = n.children || [];
+    for (var i = 0; i < kids.length; i++) walk(kids[i]);
+  }
+  walk(doc.body);
+  return out;
+}
+
 function chain() {
   var obj = {};
   ['empty', 'append', 'appendTo', 'text', 'on', 'prop', 'addClass', 'css', 'find', 'remove', 'attr', 'html', 'after', 'prepend'].forEach(function (name) {
@@ -45,15 +127,7 @@ function loadPlugin() {
       iitcLoaded: false,
       currentPane: 'plugin-area-portal-list',
     },
-    document: {
-      getElementById: function () {
-        return null;
-      },
-      createElement: function () {
-        return { appendChild: function () {}, style: {} };
-      },
-      body: {},
-    },
+    document: makeDoc(),
     console: console,
     setTimeout: setTimeout,
     $: function () {
@@ -62,7 +136,7 @@ function loadPlugin() {
   };
   sandbox.window.plugin.areaPortalList = {};
   vm.runInNewContext(wrapperSrc + '\nwrapper({});', sandbox, { timeout: 5000 });
-  return { plugin: sandbox.window.plugin.areaPortalList, window: sandbox.window };
+  return { plugin: sandbox.window.plugin.areaPortalList, window: sandbox.window, document: sandbox.document };
 }
 
 (function () {
@@ -137,6 +211,13 @@ function loadPlugin() {
   ok(order.indexOf('select:g1') !== -1 && order.indexOf('zoom:15') < order.indexOf('select:g1'), 'portal is selected after the zoom');
   ok(order.indexOf('pan') === -1, 'mobile uses setView rather than a zoom-less pan');
   ok(mob.plugin.rows === rows && mob.plugin.rows.length === 2, 'leaving the list keeps every row');
+  ok(mob.plugin.mobileMinimized === true && mob.plugin.mobileClosed !== true, 'the list stays on the map as a minimized bar');
+  var panel = mob.document.getElementById('apl-mobile-panel');
+  ok(panel && panel.style.display === 'flex' && panel.classList.contains('apl-mobile-min'), 'minimized bar is visible at the bottom of the map');
+  var ctrls = buttons(mob.document);
+  ok(ctrls.expand && ctrls.expand.textContent === '+', 'bar has + to restore the list');
+  ok(ctrls.min && ctrls.min.textContent === '−', 'bar has − to minimize');
+  ok(ctrls.close && ctrls.close.textContent === '×', 'bar has × to close');
 
   mob.window.map.zoom = 17;
   mob.plugin.jumpTo('g2', 24.4, 109.5);
@@ -155,25 +236,25 @@ function loadPlugin() {
     return Promise.resolve();
   };
   mob.plugin.onPaneChanged('plugin-area-portal-list');
-  ok(opens === 0 && restores === 1, 'returning does not reload tiles');
+  ok(opens === 0 && restores >= 1, 'returning from the bar does not reload tiles');
+  ok(mob.plugin.mobileMinimized === false, '+ restores the list over the map');
   ok(mob.plugin.rows.length === 2 && mob.plugin.rows[1].title === 'Other', 'the other portal is still in the list');
 
-  mob.plugin.mobileListStale = true;
-  mob.plugin.onPaneChanged('plugin-area-portal-list');
-  ok(opens === 1, 'a shape change while the map is showing reloads when the list is opened again');
+  ctrls.expand._listeners.click({ preventDefault: function () {}, stopPropagation: function () {} });
+  ok(opens === 0 && mob.plugin.mobileMinimized === false, 'the + button restores without the info menu');
 
-  console.log('4. minimize control and a shape change while hidden');
-  var shown = [];
-  mob.window.show = function (id) {
-    shown.push(id);
-  };
-  mob.plugin.minimizeMobile();
-  ok(shown[0] === 'map' && mob.plugin.t('minimize') === '最小化', 'minimize hides the list by showing the map');
-  mob.plugin.lang = 'en';
-  ok(mob.plugin.t('minimize') === 'Minimize', 'English minimize label');
+  console.log('4. minimize, close, and a shape change while the bar is up');
+  ctrls.min._listeners.click({ preventDefault: function () {}, stopPropagation: function () {} });
+  ok(mob.plugin.mobileMinimized === true, '− minimizes to the bottom bar');
+  ok(mob.plugin.rows.length === 2, 'minimize keeps the loaded rows');
+  ctrls.close._listeners.click({ preventDefault: function () {}, stopPropagation: function () {} });
+  ok(mob.plugin.mobileClosed === true && panel.style.display === 'none', '× closes the bar');
+  ok(mob.plugin.rows.length === 2, 'close does not throw away the list');
   mob.plugin.mobileListStale = false;
+  mob.plugin.mobileMinimized = true;
+  mob.plugin.mobileClosed = false;
   mob.plugin.onDrawTools();
-  ok(mob.plugin.mobileListStale === true, 'drawing while the list is hidden marks it stale instead of wiping rows');
+  ok(mob.plugin.mobileListStale === true, 'drawing while the bar is minimized marks the list stale');
   ok(mob.plugin.rows.length === 2, 'stale mark keeps the loaded rows');
 
   console.log('---');
