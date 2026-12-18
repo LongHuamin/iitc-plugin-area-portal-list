@@ -37,4 +37,4 @@ node test/test-logic.js
 
 ## 版本
 
-1.0.9
+1.0.10

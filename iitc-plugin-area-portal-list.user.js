@@ -2,7 +2,7 @@
 // @id             iitc-plugin-area-portal-list@longhuamin
 // @name           IITC plugin: area-portal-list
 // @category       Info
-// @version        1.0.9
+// @version        1.0.10
 // @namespace      https://github.com/LongHuamin
 // @description    用 Draw Tools 圈选区域后，统计并列出圈内 portal（阵营、visited/captured/scout、钥匙），支持强制加载未显示的 portal 与 CSV 导出。兼容桌面端与 IITC Mobile。
 // @include        https://intel.ingress.com/*
@@ -575,7 +575,7 @@ module.exports = {
 window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
 (function (self) {
-  var VERSION = '1.0.9';
+  var VERSION = '1.0.10';
   var libs = self.libs; // injected by build: { geo, history, csv, portalData }
 
   var LANGS = {
@@ -1750,7 +1750,25 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
     if (!wrapper || typeof wrapper.draggable !== 'function') return;
     try {
       wrapper.draggable('option', 'snap', false);
+      // IITC also sets containment to the window. A dialog that opens short and
+      // then grows past the viewport gets clamped on the first drag.
+      wrapper.draggable('option', 'containment', false);
     } catch (e2) {}
+  };
+
+  self.fitDesktopDialog = function (dialog) {
+    if (self.isMobilePane() || !dialog || typeof dialog.dialog !== 'function') return;
+    var viewH = window.innerHeight || 800;
+    var maxH = Math.max(240, viewH - 32);
+    try {
+      dialog.dialog('option', 'maxHeight', maxH);
+      dialog.dialog('option', 'position', {
+        my: 'center',
+        at: 'center+100 center',
+        of: window,
+        collision: 'fit',
+      });
+    } catch (e) {}
   };
 
   self.updateDialogTitle = function () {
@@ -1915,6 +1933,8 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       // IITC dialog() sets the wrapper's draggable snap option to true.
       // Turn it off only on this dialog, including when the same id is opened again.
       self.disableDialogSnap(dlg);
+      self._desktopDlg = dlg;
+      self.fitDesktopDialog(dlg);
       host = $('#areaportallist');
     }
 
@@ -1958,6 +1978,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
     self.listReady = true;
     self.mobileListStale = false;
     self._shapeKey = self.shapeKey(result.shapes || shapes);
+    if (!self.isMobilePane()) self.fitDesktopDialog(self._desktopDlg);
   };
 
   self.onPaneChanged = function (pane) {

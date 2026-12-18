@@ -30,6 +30,7 @@ function loadPlugin() {
       plugin: function () {},
       bootPlugins: null,
       iitcLoaded: false,
+      innerHeight: 800,
       useAppPanes: function () {
         return false;
       },
@@ -69,12 +70,18 @@ function loadPlugin() {
     wrapper.draggable('option', 'scroll', false);
     wrapper.draggable('option', 'containment', 'window');
     var dialog = {
-      dialog: function (cmd) {
+      options: {},
+      dialog: function (cmd, key, value) {
         if (cmd === 'widget') return wrapper;
+        if (cmd === 'option' && arguments.length >= 3) {
+          dialog.options[key] = value;
+          return dialog;
+        }
+        if (cmd === 'option') return dialog.options[key];
         return dialog;
       },
     };
-    opens.push({ options: options, calls: calls, wrapper: wrapper, requested: requested });
+    opens.push({ options: options, calls: calls, wrapper: wrapper, requested: requested, dialog: dialog });
     return dialog;
   };
   vm.runInNewContext(wrapperSrc + '\nwrapper({});', sandbox, { timeout: 5000 });
@@ -114,7 +121,7 @@ ok(pos && pos.collision === 'fit', 'default position keeps the dialog on screen'
 ok(pos && pos.at.indexOf('right') !== 0, 'default position is not flush to the right edge');
 ok(snapOf(session.opens[0]) === false, 'snap is false after the dialog opens');
 ok(session.opens[0].options.scroll === false, 'scroll option left as IITC set it');
-ok(session.opens[0].options.containment === 'window', 'containment left as IITC set it');
+ok(session.opens[0].options.containment === false, 'window containment is off so the first drag does not clamp');
 var snapSets = session.opens[0].calls.filter(function (c) {
   return c.method === 'option' && c.key === 'snap' && c.argc >= 3;
 });
@@ -141,6 +148,9 @@ Promise.all([first, second])
     };
     return mobile.plugin.open(true).then(function () {
       ok(mobile.opens.length === 0, 'mobile pane does not open a draggable dialog');
+      var fitted = session.opens[0].dialogOptions || session.opens[0].dialog && session.opens[0].dialog.options;
+      ok(fitted && typeof fitted.maxHeight === 'number' && fitted.maxHeight <= 800 && fitted.maxHeight >= 240, 'dialog height is capped to the viewport after load');
+      ok(fitted && fitted.position && fitted.position.at === 'center+100 center' && fitted.position.collision === 'fit', 'loaded dialog stays 100px right of center and fitted');
       console.log('---');
       console.log('passed=' + passed + ' failed=' + failed);
       process.exit(failed ? 1 : 0);
