@@ -2,7 +2,7 @@
 // @id             iitc-plugin-area-portal-list@longhuamin
 // @name           IITC plugin: area-portal-list
 // @category       Info
-// @version        1.0.10
+// @version        1.0.11
 // @namespace      https://github.com/LongHuamin
 // @description    用 Draw Tools 圈选区域后，统计并列出圈内 portal（阵营、visited/captured/scout、钥匙），支持强制加载未显示的 portal 与 CSV 导出。兼容桌面端与 IITC Mobile。
 // @include        https://intel.ingress.com/*
@@ -575,7 +575,7 @@ module.exports = {
 window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
 (function (self) {
-  var VERSION = '1.0.10';
+  var VERSION = '1.0.11';
   var libs = self.libs; // injected by build: { geo, history, csv, portalData }
 
   var LANGS = {
@@ -1340,7 +1340,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
   };
 
   self.shapesChanged = function () {
-    if (!self.listReady || self._shapeKey == null) return true;
+    if (self._shapeKey == null) return true;
     return self.shapeKey(self.collectShapes()) !== self._shapeKey;
   };
 
@@ -1903,6 +1903,9 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       alert(self.t('noShapes'));
       return;
     }
+    // Baseline for this load, so a marker or polyline added while tiles are
+    // still loading is not treated as an area change.
+    self._shapeKey = self.shapeKey(shapes);
 
     var host;
     if (self.isMobilePane()) {
@@ -1992,8 +1995,12 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
   };
 
   self.onDrawTools = function () {
+    // Draw Tools fires this for markers and polylines too. Only area shapes
+    // (polygons and circles) change the list. Compare against the shape key
+    // recorded when the current load started, so a marker placed while tiles
+    // are still loading does not restart that load.
+    if (!self.shapesChanged()) return;
     if (self.isMobilePane()) {
-      if (!self.listReady || !self.shapesChanged()) return;
       self.mobileListStale = true;
       if (!self.mobileMinimized && !self.mobileClosed) self.open(true);
       return;

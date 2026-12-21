@@ -13,7 +13,7 @@
 window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
 (function (self) {
-  var VERSION = '1.0.10';
+  var VERSION = '1.0.11';
   var libs = self.libs; // injected by build: { geo, history, csv, portalData }
 
   var LANGS = {
@@ -778,7 +778,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
   };
 
   self.shapesChanged = function () {
-    if (!self.listReady || self._shapeKey == null) return true;
+    if (self._shapeKey == null) return true;
     return self.shapeKey(self.collectShapes()) !== self._shapeKey;
   };
 
@@ -1341,6 +1341,9 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       alert(self.t('noShapes'));
       return;
     }
+    // Baseline for this load, so a marker or polyline added while tiles are
+    // still loading is not treated as an area change.
+    self._shapeKey = self.shapeKey(shapes);
 
     var host;
     if (self.isMobilePane()) {
@@ -1430,8 +1433,12 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
   };
 
   self.onDrawTools = function () {
+    // Draw Tools fires this for markers and polylines too. Only area shapes
+    // (polygons and circles) change the list. Compare against the shape key
+    // recorded when the current load started, so a marker placed while tiles
+    // are still loading does not restart that load.
+    if (!self.shapesChanged()) return;
     if (self.isMobilePane()) {
-      if (!self.listReady || !self.shapesChanged()) return;
       self.mobileListStale = true;
       if (!self.mobileMinimized && !self.mobileClosed) self.open(true);
       return;
