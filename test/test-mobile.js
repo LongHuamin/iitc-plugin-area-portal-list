@@ -140,13 +140,13 @@ function loadPlugin() {
 }
 
 (function () {
-  console.log('1. desktop tap still pans without zooming');
+  console.log('1. desktop tap zooms in only');
   var desk = loadPlugin();
   desk.window.useAppPanes = function () {
     return false;
   };
   var pans = 0;
-  var views = 0;
+  var views = [];
   desk.window.map = {
     zoom: 12,
     getZoom: function () {
@@ -155,14 +155,18 @@ function loadPlugin() {
     panTo: function () {
       pans++;
     },
-    setView: function () {
-      views++;
+    setView: function (_ll, zoom) {
+      views.push(zoom);
+      this.zoom = zoom;
     },
   };
   desk.window.portals = {};
   desk.window.renderPortalDetails = function () {};
   desk.plugin.jumpTo('g1', 24.3, 109.4);
-  ok(pans === 1 && views === 0 && desk.window.map.zoom === 12, 'desktop keeps the current zoom');
+  ok(pans === 0 && views.length === 1 && views[0] === 15 && desk.window.map.zoom === 15, 'desktop zooms in to 15 when the map is farther out');
+  desk.window.map.zoom = 18;
+  desk.plugin.jumpTo('g1', 24.3, 109.4);
+  ok(views[1] === 18 && desk.window.map.zoom === 18, 'desktop never zooms out from a closer zoom');
   ok(desk.window.plugin.areaPortalList || true, 'desktop path does not require the mobile pane');
 
   console.log('2. mobile tap minimizes, zooms in, and selects');

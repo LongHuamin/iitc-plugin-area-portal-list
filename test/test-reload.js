@@ -88,9 +88,10 @@ function countId(calls, id) {
   var built = await plugin.buildRows();
   plugin.storeLoad(built);
   ok(countId(calls, 'corner') >= 1 && countId(calls, 'center') >= 1, 'refresh loads every tile in the bounding rectangle');
-  ok(plugin.t('reloadFailed') === '重载', 'button label is 重载');
+  ok(plugin.t('continueLoad') === '继续加载', 'button label is 继续加载');
   plugin.lang = 'en';
-  ok(plugin.t('reloadFailed') === '重载', 'English pack keeps the 重载 label');
+  ok(plugin.t('continueLoad') === 'Continue', 'English pack labels the button Continue');
+  ok(plugin.t('reloadFailed') !== '重载', 'the old 重载 label is gone');
 
   console.log('2. 重载 merges a new portal and leaves successful tiles alone');
   var plugin2 = loadPlugin();
@@ -123,9 +124,9 @@ function countId(calls, id) {
   var titles = plugin2.rows.map(function (r) { return r.title; });
   ok(countId(calls2, 'miss') === 7, 'failed tile is loaded again, including the automatic retry');
   ok(calls2.every(function (keys) { return keys.length === 1 && keys[0] === 'miss'; }), 'successful tiles are not requested');
-  ok(renders === 1, 'the portal list is redrawn when a new portal arrives');
+  ok(renders >= 1, 'the portal list is redrawn when a new portal arrives');
   ok(titles.indexOf('Kept Portal') !== -1 && titles.indexOf('New Portal') !== -1, 'new portal is merged and the old one stays');
-  ok(plugin2.failedTileIds.length === 0, 'no failures remain, so 重载 would be hidden');
+  ok(plugin2.failedTileIds.length === 0, 'no failures remain, so 继续加载 would be hidden');
 
   console.log('3. no new portals leaves the list, but the warning follows the failures');
   var plugin3 = loadPlugin();

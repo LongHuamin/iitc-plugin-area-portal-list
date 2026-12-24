@@ -13,7 +13,7 @@
 window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
 (function (self) {
-  var VERSION = '1.0.11';
+  var VERSION = '1.0.12';
   var libs = self.libs; // injected by build: { geo, history, csv, portalData }
 
   var LANGS = {
@@ -30,7 +30,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       tileFail: '有 {n} 个瓦片加载失败，列表可能不完整。',
       exportCsv: '导出 CSV',
       refresh: '刷新',
-      reloadFailed: '重载',
+      continueLoad: '继续加载',
       lang: 'EN',
       empty: '圈内没有 portal。',
       portals: '个 portal',
@@ -50,7 +50,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       tileFail: '{n} tile(s) failed to load; list may be incomplete.',
       exportCsv: 'Export CSV',
       refresh: 'Refresh',
-      reloadFailed: '重载',
+      continueLoad: 'Continue',
       lang: '中文',
       empty: 'No portals inside the area.',
       portals: 'portals',
@@ -359,6 +359,8 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       if (isFail) failed.push(id);
     }
 
+    var onEntities = opts.onEntities;
+
     function progress() {
       if (onProgress) {
         onProgress({
@@ -378,6 +380,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
     async function runOne(batch) {
       if (self.cancelFlag) return { cancelled: true };
+      var freshBuckets = [];
       try {
         var resp = await self.postAjaxPromise('getEntities', { tileKeys: batch });
         if (!resp || !resp.result || !resp.result.map) {
@@ -397,6 +400,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
           }
           if (val.gameEntities && val.gameEntities.length) {
             entitiesBuckets.push(val.gameEntities);
+            freshBuckets.push(val.gameEntities);
           }
           markFinished(id, false);
         }
@@ -405,6 +409,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
           requeueOrFail(id);
         });
       }
+      if (onEntities && freshBuckets.length) onEntities(freshBuckets);
       progress();
     }
 
@@ -442,7 +447,8 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
   self.tileAutoRetryRounds = 1;
   self.tileRetryPauseMs = 400;
 
-  self.loadTiles = async function (tileIds, onProgress) {
+  self.loadTiles = async function (tileIds, onProgress, opts) {
+    opts = opts || {};
     var extraRounds = self.tileAutoRetryRounds;
     if (extraRounds == null || extraRounds < 0) extraRounds = 1;
     var pause = self.tileRetryPauseMs;
@@ -479,7 +485,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
             queued: p.queued || 0,
           });
         },
-        { continueLoad: true }
+        { continueLoad: true, onEntities: opts.onEntities }
       );
       if (result.entitiesBuckets && result.entitiesBuckets.length) {
         buckets = buckets.concat(result.entitiesBuckets);
@@ -525,6 +531,26 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
     };
   };
 
+  // Build list rows from portals collected so far. Pending links and fields stay
+  // available so a later batch can still resolve counts for portals already shown.
+  self.rowsFromLoaded = function (shapes, fromMap, tilePortals) {
+    var insideTiles = libs.portalData.filterInsideShapes(tilePortals, shapes);
+    var merged = libs.portalData.dedupeByGuid((fromMap || []).concat(insideTiles));
+    var links = (self._pendingLinks || []).slice();
+    var fields = (self._pendingFields || []).slice();
+    self.resetGraphCounts();
+    self.resolveGraphAgainstPortals(merged);
+    self._pendingLinks = links;
+    self._pendingFields = fields;
+    return {
+      rows: merged.map(function (p) {
+        return self.enrichRow(p);
+      }),
+      insideTiles: insideTiles,
+      merged: merged,
+    };
+  };
+
   self.buildRows = async function (opts) {
     opts = opts || {};
     var shapes = self.collectShapes();
@@ -543,31 +569,43 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
     var tp = self.tileParams();
     var tileIds = libs.geo.tileIdsForBounds(bounds, tp);
 
-    var fetchResult = null;
-    if (tileIds.length && !opts.skipFetch) {
-      fetchResult = await self.loadTiles(tileIds, opts.onProgress);
-      for (var i = 0; i < fetchResult.entitiesBuckets.length; i++) {
-        self.ingestEntities(fetchResult.entitiesBuckets[i], tilePortals);
-      }
+    function emitPartial() {
+      if (!opts.onPartial) return;
+      var partial = self.rowsFromLoaded(shapes, fromMap, tilePortals);
+      opts.onPartial({
+        shapes: shapes,
+        rows: partial.rows,
+        tilePortals: partial.insideTiles,
+      });
     }
 
-    var insideTiles = libs.portalData.filterInsideShapes(tilePortals, shapes);
-    var merged = libs.portalData.dedupeByGuid(fromMap.concat(insideTiles));
+    emitPartial();
+
+    var fetchResult = null;
+    if (tileIds.length && !opts.skipFetch) {
+      fetchResult = await self.loadTiles(tileIds, opts.onProgress, {
+        onEntities: function (buckets) {
+          for (var b = 0; b < buckets.length; b++) {
+            self.ingestEntities(buckets[b], tilePortals);
+          }
+          emitPartial();
+        },
+      });
+    }
+
     var keptLinks = (self._pendingLinks || []).slice();
     var keptFields = (self._pendingFields || []).slice();
-    self.resolveGraphAgainstPortals(merged);
-
-    var rows = merged.map(function (p) {
-      return self.enrichRow(p);
-    });
+    var built = self.rowsFromLoaded(shapes, fromMap, tilePortals);
+    self._pendingLinks = [];
+    self._pendingFields = [];
 
     return {
       ok: true,
-      rows: rows,
+      rows: built.rows,
       shapes: shapes,
       tileCount: tileIds.length,
       fetchResult: fetchResult,
-      tilePortals: insideTiles,
+      tilePortals: built.insideTiles,
       keptLinks: keptLinks,
       keptFields: keptFields,
     };
@@ -602,33 +640,66 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
     };
     self.syncFailChrome(host);
     try {
-      var fetchResult = await self.loadTiles(ids, function (p) {
-        if (gen !== self._loadGen) return;
-        self.loadState = {
-          loading: true,
-          done: p.done || 0,
-          total: p.total || ids.length,
-          failed: p.failed || 0,
-          cancelled: false,
-        };
-        self.syncFailChrome(host);
-      });
-      if (gen !== self._loadGen) return;
       var fresh = [];
-      var buckets = (fetchResult && fetchResult.entitiesBuckets) || [];
-      for (var i = 0; i < buckets.length; i++) self.ingestEntities(buckets[i], fresh);
-      var inside = libs.portalData.filterInsideShapes(fresh, shapes);
       var seen = Object.create(null);
       for (var r = 0; r < self.rows.length; r++) {
         if (self.rows[r] && self.rows[r].guid) seen[self.rows[r].guid] = true;
       }
-      var newPortals = [];
-      for (var n = 0; n < inside.length; n++) {
-        if (inside[n] && inside[n].guid && !seen[inside[n].guid]) newPortals.push(inside[n]);
+      var added = false;
+      function absorb(buckets) {
+        for (var i = 0; i < buckets.length; i++) self.ingestEntities(buckets[i], fresh);
+        self._keptLinks = (self._keptLinks || []).concat(self._pendingLinks || []);
+        self._keptFields = (self._keptFields || []).concat(self._pendingFields || []);
+        self._pendingLinks = [];
+        self._pendingFields = [];
+        var inside = libs.portalData.filterInsideShapes(fresh, shapes);
+        var newPortals = [];
+        for (var n = 0; n < inside.length; n++) {
+          if (inside[n] && inside[n].guid && !seen[inside[n].guid]) {
+            newPortals.push(inside[n]);
+            seen[inside[n].guid] = true;
+          }
+        }
+        if (!newPortals.length) return;
+        added = true;
+        self.keptTilePortals = libs.portalData.dedupeByGuid((self.keptTilePortals || []).concat(inside));
+        var fromMap = self.collectFromMap(shapes);
+        var merged = libs.portalData.dedupeByGuid(fromMap.concat(self.keptTilePortals));
+        self._pendingLinks = (self._keptLinks || []).slice();
+        self._pendingFields = (self._keptFields || []).slice();
+        self.resetGraphCounts();
+        self.resolveGraphAgainstPortals(merged);
+        self._pendingLinks = [];
+        self._pendingFields = [];
+        self.rows = merged.map(function (p) {
+          return self.enrichRow(p);
+        });
+        self.scheduleListRender(host, gen);
       }
-      self.keptTilePortals = libs.portalData.dedupeByGuid((self.keptTilePortals || []).concat(inside));
-      self._keptLinks = (self._keptLinks || []).concat(self._pendingLinks || []);
-      self._keptFields = (self._keptFields || []).concat(self._pendingFields || []);
+      var fetchResult = await self.loadTiles(
+        ids,
+        function (p) {
+          if (gen !== self._loadGen) return;
+          self.loadState = {
+            loading: true,
+            done: p.done || 0,
+            total: p.total || ids.length,
+            failed: p.failed || 0,
+            cancelled: false,
+          };
+          self.syncFailChrome(host);
+        },
+        {
+          onEntities: function (buckets) {
+            if (gen !== self._loadGen) return;
+            absorb(buckets);
+          },
+        }
+      );
+      if (gen !== self._loadGen) return;
+      self.keptTilePortals = libs.portalData.dedupeByGuid(
+        (self.keptTilePortals || []).concat(libs.portalData.filterInsideShapes(fresh, shapes))
+      );
       self._pendingLinks = [];
       self._pendingFields = [];
       self.failedTileIds = (fetchResult.failed || []).slice();
@@ -639,18 +710,8 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
         failed: self.failedTileIds.length,
         cancelled: !!fetchResult.cancelled,
       };
-      if (newPortals.length) {
-        var fromMap = self.collectFromMap(shapes);
-        var merged = libs.portalData.dedupeByGuid(fromMap.concat(self.keptTilePortals));
-        self._pendingLinks = (self._keptLinks || []).slice();
-        self._pendingFields = (self._keptFields || []).slice();
-        self.resetGraphCounts();
-        self.resolveGraphAgainstPortals(merged);
-        self.rows = merged.map(function (p) {
-          return self.enrichRow(p);
-        });
-        self.renderTable(host);
-        self.updateDialogTitle();
+      if (added) {
+        self.scheduleListRender(host, gen, true);
       } else {
         self.syncFailChrome(host);
       }
@@ -903,20 +964,22 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
   self.jumpTo = function (guid, lat, lng) {
     var latlng = [lat, lng];
+    // Zoom in to the portal draw level when the map is farther out. Never zoom out.
+    var zoom = self.mobilePortalZoom();
     if (self.isMobilePane()) {
       self.minimizeMobile();
       if (window.map && typeof window.map.invalidateSize === 'function') window.map.invalidateSize();
       if (window.map && typeof window.map.setView === 'function') {
-        window.map.setView(latlng, self.mobilePortalZoom());
+        window.map.setView(latlng, zoom);
       }
       self.selectPortal(guid);
       return;
     }
     if (window.map) {
-      if (typeof window.map.panTo === 'function') {
+      if (typeof window.map.setView === 'function') {
+        window.map.setView(latlng, zoom);
+      } else if (typeof window.map.panTo === 'function') {
         window.map.panTo(latlng);
-      } else if (typeof window.map.setView === 'function' && typeof window.map.getZoom === 'function') {
-        window.map.setView(latlng, window.map.getZoom());
       }
     }
     self.selectPortal(guid);
@@ -974,29 +1037,123 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
     return '<td class="history ' + cls + '"><div class="icon"></div></td>';
   };
 
+  self.scrollNode = function (node) {
+    if (!node) return null;
+    if (node.jquery) return node[0] || null;
+    if (node[0] && node[0].nodeType) return node[0];
+    return node;
+  };
+
+  self.readScroll = function (container) {
+    var root = self.scrollNode(container);
+    var box = null;
+    try {
+      if (container && typeof container.find === 'function') {
+        var found = container.find('.table-container');
+        box = self.scrollNode(found);
+      } else if (root && root.querySelector) {
+        box = root.querySelector('.table-container');
+      }
+    } catch (e) {}
+    return {
+      root: root && typeof root.scrollTop === 'number' ? root.scrollTop : 0,
+      table: box && typeof box.scrollTop === 'number' ? box.scrollTop : 0,
+    };
+  };
+
+  self.writeScroll = function (container, saved) {
+    if (!saved) return;
+    var root = self.scrollNode(container);
+    if (root && typeof root.scrollTop === 'number') root.scrollTop = saved.root || 0;
+    try {
+      var box = null;
+      if (container && typeof container.find === 'function') box = self.scrollNode(container.find('.table-container'));
+      else if (root && root.querySelector) box = root.querySelector('.table-container');
+      if (box && typeof box.scrollTop === 'number') box.scrollTop = saved.table || 0;
+    } catch (e) {}
+  };
+
+  self.scheduleListRender = function (host, gen, immediate) {
+    var run = function () {
+      self._partialTimer = null;
+      self._partialAt = Date.now();
+      if (gen != null && gen !== self._loadGen) return;
+      self.renderTable(host);
+      self.updateDialogTitle();
+      if (!self.isMobilePane() && self.loadState && self.loadState.loading) {
+        self.fitDesktopDialog(self._desktopDlg, { keepPosition: true });
+      }
+    };
+    if (immediate) {
+      if (self._partialTimer) {
+        clearTimeout(self._partialTimer);
+        self._partialTimer = null;
+      }
+      run();
+      return;
+    }
+    var wait = self._partialRenderMs;
+    if (wait == null || wait < 0) wait = 200;
+    var since = Date.now() - (self._partialAt || 0);
+    if (since >= wait) {
+      run();
+      return;
+    }
+    if (!self._partialTimer) self._partialTimer = setTimeout(run, wait - since);
+  };
+
+  self.fillToolbarStatus = function (right) {
+    if (!right) return;
+    right.empty();
+    var status = self.loadState;
+    if (status && status.loading) {
+      right.append(
+        $('<span class="apl-status"></span>').text(
+          self.t('progress').replace('{done}', status.done || 0).replace('{total}', status.total || 0)
+        )
+      );
+      right.append(
+        $('<button type="button" class="apl-btn apl-cancel"></button>')
+          .text(self.t('cancel'))
+          .on('click', function () {
+            self.cancelFlag = true;
+          })
+      );
+      return;
+    }
+    if (!status) return;
+    var failedN = self.failedTileIds && self.failedTileIds.length ? self.failedTileIds.length : 0;
+    var msgs = [];
+    if (status.cancelled) msgs.push(self.t('cancelled'));
+    if (failedN) msgs.push(self.t('tileFail').replace('{n}', failedN));
+    if (msgs.length) right.append($('<span class="apl-warn"></span>').text(msgs.join(' ')));
+    if (failedN) {
+      right.append(
+        $('<button type="button" class="apl-btn apl-continue"></button>')
+          .text(self.t('continueLoad'))
+          .on('click', function () {
+            self.reloadFailed();
+          })
+      );
+    }
+  };
+
   self.renderTable = function (container) {
     var $root = $(container);
+    var savedScroll = self.readScroll($root);
     $root.empty();
 
-    var status = self.loadState;
     var toolbar = $('<div class="apl-toolbar"></div>');
-    toolbar.append(
+    var left = $('<div class="apl-toolbar-left"></div>');
+    var right = $('<div class="apl-toolbar-right"></div>');
+    left.append(
       $('<button type="button" class="apl-btn apl-refresh"></button>')
         .text(self.t('refresh'))
         .on('click', function () {
           self.open(true);
         })
     );
-    if (!(status && status.loading) && self.failedTileIds && self.failedTileIds.length) {
-      toolbar.append(
-        $('<button type="button" class="apl-btn apl-reload"></button>')
-          .text(self.t('reloadFailed'))
-          .on('click', function () {
-            self.reloadFailed();
-          })
-      );
-    }
-    toolbar.append(
+    left.append(
       $('<button type="button" class="apl-btn"></button>')
         .text(self.t('exportCsv'))
         .prop('disabled', !self.rows.length)
@@ -1004,7 +1161,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
           self.exportCsv();
         })
     );
-    toolbar.append(
+    left.append(
       $('<button type="button" class="apl-btn apl-lang"></button>')
         .text(self.t('lang'))
         .on('click', function () {
@@ -1017,21 +1174,21 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
         })
     );
     if (self.isMobilePane()) {
-      toolbar.append(
+      left.append(
         $('<button type="button" class="apl-btn apl-min"></button>')
           .text('−')
           .on('click', function () {
             self.minimizeMobile();
           })
       );
-      toolbar.append(
+      left.append(
         $('<button type="button" class="apl-btn apl-expand"></button>')
           .text('+')
           .on('click', function () {
             self.expandMobile();
           })
       );
-      toolbar.append(
+      left.append(
         $('<button type="button" class="apl-btn apl-close"></button>')
           .text('×')
           .on('click', function () {
@@ -1039,30 +1196,17 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
           })
       );
     }
+    self.fillToolbarStatus(right);
+    toolbar.append(left);
+    toolbar.append(right);
     $root.append(toolbar);
 
-    if (status && status.loading) {
-      var prog = $('<div class="apl-status"></div>');
-      prog.text(self.t('progress').replace('{done}', status.done).replace('{total}', status.total));
-      prog.append(
-        $('<button type="button" class="apl-btn"></button>')
-          .text(self.t('cancel'))
-          .on('click', function () {
-            self.cancelFlag = true;
-          })
-      );
-      $root.append(prog);
-    } else if (status) {
-      var msgs = [];
-      var failedN = self.failedTileIds && self.failedTileIds.length ? self.failedTileIds.length : 0;
-      if (status.cancelled) msgs.push(self.t('cancelled'));
-      if (failedN) msgs.push(self.t('tileFail').replace('{n}', failedN));
-      if (msgs.length) $root.append($('<div class="apl-warn"></div>').text(msgs.join(' ')));
-    }
+    var status = self.loadState;
 
     if (!self.rows.length && !(status && status.loading)) {
       $root.append($('<div class="apl-empty"></div>').text(self.t('empty')));
       $root.append($('<div class="apl-disclaimer"></div>').text(self.t('keysHint')));
+      self.writeScroll($root, savedScroll);
       return;
     }
 
@@ -1175,6 +1319,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
     tableDiv.append(table);
     $root.append(tableDiv);
     $root.append($('<div class="apl-disclaimer"></div>').text(self.t('clickHint') + ' ' + self.t('keysHint')));
+    self.writeScroll($root, savedScroll);
   };
 
   self.disableDialogSnap = function (dialog) {
@@ -1194,12 +1339,32 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
     } catch (e2) {}
   };
 
-  self.fitDesktopDialog = function (dialog) {
+  self.watchDesktopDrag = function (dialog) {
+    self._dialogDragged = false;
+    if (!dialog || typeof dialog.dialog !== 'function') return;
+    var wrapper;
+    try {
+      wrapper = dialog.dialog('widget');
+    } catch (e) {
+      return;
+    }
+    if (!wrapper) return;
+    var mark = function () {
+      self._dialogDragged = true;
+    };
+    try {
+      if (typeof wrapper.on === 'function') wrapper.on('dragstart', mark);
+    } catch (e2) {}
+  };
+
+  self.fitDesktopDialog = function (dialog, opts) {
     if (self.isMobilePane() || !dialog || typeof dialog.dialog !== 'function') return;
     var viewH = window.innerHeight || 800;
     var maxH = Math.max(240, viewH - 32);
     try {
       dialog.dialog('option', 'maxHeight', maxH);
+      // A drag during loading must not be undone by a later fit.
+      if ((opts && opts.keepPosition) || self._dialogDragged) return;
       dialog.dialog('option', 'position', {
         my: 'center',
         at: 'center+100 center',
@@ -1255,10 +1420,12 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       '#areaportallist .history.captured .icon{background-color:red;}' +
       '#areaportallist .history.scoutControlled .icon{background-color:purple;}' +
       '#areaportallist .table-container{overflow:auto;max-height:70vh;}' +
-      '#areaportallist .apl-toolbar{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;}' +
+      '#areaportallist .apl-toolbar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:6px;}' +
+      '#areaportallist .apl-toolbar-left,#areaportallist .apl-toolbar-right{display:flex;gap:6px;flex-wrap:wrap;align-items:center;}' +
+      '#areaportallist .apl-toolbar-right{margin-left:auto;justify-content:flex-end;max-width:100%;}' +
       '#areaportallist .apl-btn{cursor:pointer;}' +
-      '#areaportallist .apl-status,#areaportallist .apl-warn{margin:4px 0;padding:4px 6px;background:#420;}' +
-      '#areaportallist .apl-warn{background:#542;}' +
+      '#areaportallist .apl-status,#areaportallist .apl-warn{margin:0;padding:0;background:transparent;}' +
+      '#areaportallist .apl-warn{color:#f0c0c0;}' +
       '#areaportallist .apl-disclaimer{margin-top:8px;opacity:0.85;font-size:11px;}' +
       '#areaportallist .apl-empty{padding:12px;}' +
       '.ui-dialog.ui-dialog-areaportallist{max-width:calc(100vw - 2px);}';
@@ -1269,64 +1436,14 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
     if (!container || typeof $ !== 'function') return;
     var $root = $(container);
     if (!$root || !$root.length) return;
-    var status = self.loadState || {};
-    var loading = !!status.loading;
-    var failedN = self.failedTileIds && self.failedTileIds.length ? self.failedTileIds.length : 0;
     var toolbar = $root.children('.apl-toolbar');
     if (!toolbar.length) toolbar = $root.find('.apl-toolbar').first();
-    var reloadBtn = toolbar.find('.apl-reload');
-    if (!loading && failedN) {
-      if (!reloadBtn.length) {
-        var btn = $('<button type="button" class="apl-btn apl-reload"></button>')
-          .text(self.t('reloadFailed'))
-          .on('click', function () {
-            self.reloadFailed();
-          });
-        var refreshBtn = toolbar.find('.apl-refresh');
-        if (refreshBtn.length) refreshBtn.after(btn);
-        else toolbar.append(btn);
-      }
-    } else if (reloadBtn.length) {
-      reloadBtn.remove();
-    }
-    var warn = $root.children('.apl-warn');
-    if (!warn.length) warn = $root.find('.apl-warn').first();
-    if (loading) {
-      if (warn.length) warn.remove();
-      var statusEl = $root.children('.apl-status');
-      if (!statusEl.length) statusEl = $root.find('.apl-status').first();
-      if (!statusEl.length) {
-        statusEl = $('<div class="apl-status"></div>');
-        if (toolbar.length) toolbar.after(statusEl);
-        else $root.prepend(statusEl);
-      }
-      statusEl.empty();
-      statusEl.text(self.t('progress').replace('{done}', status.done || 0).replace('{total}', status.total || 0));
-      statusEl.append(
-        $('<button type="button" class="apl-btn"></button>')
-          .text(self.t('cancel'))
-          .on('click', function () {
-            self.cancelFlag = true;
-          })
-      );
+    var right = toolbar.find('.apl-toolbar-right');
+    if (!right.length) {
+      self.renderTable(container);
       return;
     }
-    var statusNode = $root.children('.apl-status');
-    if (!statusNode.length) statusNode = $root.find('.apl-status').first();
-    if (statusNode.length) statusNode.remove();
-    var msgs = [];
-    if (status.cancelled) msgs.push(self.t('cancelled'));
-    if (failedN) msgs.push(self.t('tileFail').replace('{n}', failedN));
-    if (msgs.length) {
-      if (!warn.length) {
-        warn = $('<div class="apl-warn"></div>');
-        if (toolbar.length) toolbar.after(warn);
-        else $root.prepend(warn);
-      }
-      warn.text(msgs.join(' '));
-    } else if (warn.length) {
-      warn.remove();
-    }
+    self.fillToolbarStatus(right);
   };
 
   self.open = async function (forceReload) {
@@ -1375,6 +1492,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       // Turn it off only on this dialog, including when the same id is opened again.
       self.disableDialogSnap(dlg);
       self._desktopDlg = dlg;
+      self.watchDesktopDrag(dlg);
       self.fitDesktopDialog(dlg);
       host = $('#areaportallist');
     }
@@ -1391,7 +1509,12 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       onProgress: function (p) {
         if (gen !== self._loadGen) return;
         self.loadState = { loading: true, done: p.done, total: p.total, failed: p.failed, cancelled: false };
-        self.renderTable(host);
+        self.syncFailChrome(host);
+      },
+      onPartial: function (partial) {
+        if (gen !== self._loadGen) return;
+        self.rows = partial.rows || [];
+        self.scheduleListRender(host, gen);
       },
     });
 
@@ -1414,6 +1537,10 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       failed: self.failedTileIds.length,
       cancelled: !!fr.cancelled,
     };
+    if (self._partialTimer) {
+      clearTimeout(self._partialTimer);
+      self._partialTimer = null;
+    }
     self.renderTable(host);
     self.updateDialogTitle();
     self.listReady = true;
