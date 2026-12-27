@@ -13,7 +13,7 @@
 window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
 (function (self) {
-  var VERSION = '1.0.12';
+  var VERSION = '1.0.13';
   var libs = self.libs; // injected by build: { geo, history, csv, portalData }
 
   var LANGS = {
@@ -1173,22 +1173,26 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
           self.updateDialogTitle();
         })
     );
+    var win = null;
     if (self.isMobilePane()) {
-      left.append(
+      // Keep − + × on the far right of the first mobile row, separate from EN
+      // and from the load status that wraps onto the next row.
+      win = $('<div class="apl-toolbar-win"></div>');
+      win.append(
         $('<button type="button" class="apl-btn apl-min"></button>')
           .text('−')
           .on('click', function () {
             self.minimizeMobile();
           })
       );
-      left.append(
+      win.append(
         $('<button type="button" class="apl-btn apl-expand"></button>')
           .text('+')
           .on('click', function () {
             self.expandMobile();
           })
       );
-      left.append(
+      win.append(
         $('<button type="button" class="apl-btn apl-close"></button>')
           .text('×')
           .on('click', function () {
@@ -1198,6 +1202,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
     }
     self.fillToolbarStatus(right);
     toolbar.append(left);
+    if (win) toolbar.append(win);
     toolbar.append(right);
     $root.append(toolbar);
 
@@ -1423,6 +1428,11 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       '#areaportallist .apl-toolbar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:6px;}' +
       '#areaportallist .apl-toolbar-left,#areaportallist .apl-toolbar-right{display:flex;gap:6px;flex-wrap:wrap;align-items:center;}' +
       '#areaportallist .apl-toolbar-right{margin-left:auto;justify-content:flex-end;max-width:100%;}' +
+      '#areaportallist.mobile .apl-toolbar{width:100%;}' +
+      '#areaportallist.mobile .apl-toolbar-left{order:1;}' +
+      '#areaportallist.mobile .apl-toolbar-win{display:flex;gap:6px;align-items:center;margin-left:auto;order:2;flex:0 0 auto;}' +
+      '#areaportallist.mobile .apl-toolbar-right{order:3;flex-basis:100%;margin-left:0;justify-content:flex-start;}' +
+      '#areaportallist.mobile .apl-toolbar-right:empty{display:none;}' +
       '#areaportallist .apl-btn{cursor:pointer;}' +
       '#areaportallist .apl-status,#areaportallist .apl-warn{margin:0;padding:0;background:transparent;}' +
       '#areaportallist .apl-warn{color:#f0c0c0;}' +

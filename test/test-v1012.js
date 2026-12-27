@@ -240,8 +240,10 @@ var shapes = [
   mobile.plugin.loadState = { loading: true, done: 1, total: 4, failed: 0, cancelled: false };
   mobile.plugin.renderTable(mhost);
   var mleft = texts(findClass(mhost, 'apl-toolbar-left')[0]);
-  ok(mleft.indexOf('−') !== -1 && mleft.indexOf('+') !== -1 && mleft.indexOf('×') !== -1, 'mobile toolbar still has − + ×');
-  ok(texts(findClass(mhost, 'apl-toolbar-right')[0]).join(' ').indexOf('加载瓦片 1/4') !== -1, 'mobile progress is on the right of the same toolbar');
+  var mwin = texts(findClass(mhost, 'apl-toolbar-win')[0]);
+  ok(mleft.indexOf('刷新') !== -1 && mleft.indexOf('EN') !== -1 && mleft.indexOf('−') === -1, 'mobile left group keeps 刷新 and EN without the window buttons');
+  ok(mwin.indexOf('−') !== -1 && mwin.indexOf('+') !== -1 && mwin.indexOf('×') !== -1, 'mobile toolbar still has − + ×');
+  ok(texts(findClass(mhost, 'apl-toolbar-right')[0]).join(' ').indexOf('加载瓦片 1/4') !== -1, 'mobile progress stays in the status group');
 
   var scrolled = makeNode('div');
   var oldBox = makeNode('div');
