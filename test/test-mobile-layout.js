@@ -190,7 +190,8 @@ var left = findClass(host, 'apl-toolbar-left')[0];
 var win = findClass(host, 'apl-toolbar-win')[0];
 var right = findClass(host, 'apl-toolbar-right')[0];
 ok(childClasses(toolbar).join(',') === 'apl-toolbar-left,apl-toolbar-win,apl-toolbar-right', 'mobile toolbar order is actions, window buttons, then status');
-ok(texts(left).indexOf('刷新') !== -1 && texts(left).indexOf('导出 CSV') !== -1 && texts(left).indexOf('EN') !== -1, '刷新, 导出 CSV, and EN stay in the left group');
+ok(texts(left).indexOf('刷新') !== -1 && texts(left).indexOf('导出') !== -1 && texts(left).indexOf('统计') !== -1 && texts(left).indexOf('EN') !== -1, '刷新, 导出, 统计, and EN stay in the left group');
+ok(texts(left).indexOf('导出 CSV') === -1, 'mobile export button is labeled 导出');
 ok(texts(left).indexOf('−') === -1 && texts(left).indexOf('+') === -1 && texts(left).indexOf('×') === -1, 'window buttons are not beside EN');
 ok(texts(win).join('') === '−+×', '− + × are together in the window-button group');
 ok(texts(right).join(' ').indexOf('加载瓦片 22/156') !== -1 && texts(right).indexOf('取消') !== -1, 'loading progress stays out of the window-button group');
@@ -233,7 +234,10 @@ ok(right && right.children.length === 0, 'idle mobile status group is empty so i
 ok(texts(findClass(host, 'apl-toolbar-win')[0]).join('') === '−+×', 'idle mobile toolbar still has − + ×');
 
 console.log('2. mobile CSS pins the buttons and wraps status');
-ok(built.indexOf('#areaportallist.mobile .apl-toolbar-win{display:flex;gap:6px;align-items:center;margin-left:auto;order:2;flex:0 0 auto;}') !== -1, 'mobile window buttons use margin-left auto on row 1');
+ok(built.indexOf('#areaportallist.mobile .apl-toolbar{width:100%;max-width:100vw;box-sizing:border-box;position:sticky;top:0;z-index:2;}') !== -1, 'mobile toolbar stays locked to the viewport width');
+ok(built.indexOf('#areaportallist.mobile .apl-btn{padding:2px 6px;font-size:12px;}') !== -1, 'mobile toolbar buttons stay compact');
+ok(built.indexOf('#areaportallist.mobile .table-container{overflow-x:auto;max-width:100%;}') !== -1, 'the wide portal table scrolls inside its own wrapper');
+ok(built.indexOf('#areaportallist.mobile .apl-toolbar-win{display:flex;gap:4px;align-items:center;margin-left:auto;order:2;flex:0 0 auto;}') !== -1, 'mobile window buttons use margin-left auto on row 1');
 ok(built.indexOf('#areaportallist.mobile .apl-toolbar-right{order:3;flex-basis:100%;margin-left:0;justify-content:flex-start;}') !== -1, 'mobile status wraps onto the next row');
 ok(built.indexOf('#areaportallist.mobile .apl-toolbar-right:empty{display:none;}') !== -1, 'an empty mobile status group does not take a second row');
 ok(built.indexOf('#areaportallist .apl-toolbar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:6px;}') !== -1, 'desktop toolbar flex rule is unchanged');

@@ -13,7 +13,7 @@
 window.plugin.areaPortalList = window.plugin.areaPortalList || {};
 
 (function (self) {
-  var VERSION = '1.0.13';
+  var VERSION = '1.0.14';
   var libs = self.libs; // injected by build: { geo, history, csv, portalData }
 
   var LANGS = {
@@ -28,7 +28,15 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       cancel: '取消',
       cancelled: '已取消加载。列表可能不完整。',
       tileFail: '有 {n} 个瓦片加载失败，列表可能不完整。',
-      exportCsv: '导出 CSV',
+      exportCsv: '导出',
+      stats: '统计',
+      statsTitle: '统计',
+      statsTotal: '总计',
+      statsEmpty: '暂无 portal',
+      factionRed: '红',
+      factionGreen: '绿',
+      factionBlue: '蓝',
+      factionWhite: '白',
       refresh: '刷新',
       continueLoad: '继续加载',
       lang: 'EN',
@@ -48,7 +56,15 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       cancel: 'Cancel',
       cancelled: 'Load cancelled. List may be incomplete.',
       tileFail: '{n} tile(s) failed to load; list may be incomplete.',
-      exportCsv: 'Export CSV',
+      exportCsv: 'Export',
+      stats: 'Stats',
+      statsTitle: 'Stats',
+      statsTotal: 'Total',
+      statsEmpty: 'No portals',
+      factionRed: 'Red',
+      factionGreen: 'Green',
+      factionBlue: 'Blue',
+      factionWhite: 'White',
       refresh: 'Refresh',
       continueLoad: 'Continue',
       lang: '中文',
@@ -1149,6 +1165,187 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
     }
   };
 
+  self.factionStats = function (rows) {
+    var counts = self.counts(rows || []);
+    var total = counts.all || 0;
+    function slice(key, teamId, color, labelKey, name) {
+      var count = counts[key] || 0;
+      return {
+        key: key,
+        teamId: teamId,
+        color: color,
+        label: self.t(labelKey),
+        name: name,
+        count: count,
+        pct: total ? Math.round((count / total) * 100) : 0,
+      };
+    }
+    return {
+      total: total,
+      slices: [
+        slice('__MACHINA__', 3, '#FF0028', 'factionRed', '__MACHINA__'),
+        slice('Enlightened', 2, '#03DC03', 'factionGreen', 'Enlightened'),
+        slice('Resistance', 1, '#0088FF', 'factionBlue', 'Resistance'),
+        slice('Neutral', 0, '#9E9E9E', 'factionWhite', 'Neutral'),
+      ],
+    };
+  };
+
+  self.pieSvg = function (stats) {
+    stats = stats || self.factionStats([]);
+    var cx = 90;
+    var cy = 90;
+    var r = 72;
+    var parts = [
+      '<svg class="apl-pie" viewBox="0 0 180 180" width="180" height="180" role="img" aria-label="' +
+        self.t('statsTitle') +
+        '">',
+    ];
+    if (!stats.total) {
+      parts.push('<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="none" stroke="#9E9E9E" stroke-width="16"></circle>');
+      parts.push('</svg>');
+      return parts.join('');
+    }
+    var drawn = stats.slices.filter(function (s) {
+      return s.count > 0;
+    });
+    if (drawn.length === 1) {
+      parts.push('<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="' + drawn[0].color + '"></circle>');
+      parts.push('</svg>');
+      return parts.join('');
+    }
+    function polar(angle) {
+      var rad = ((angle - 90) * Math.PI) / 180;
+      return { x: cx + r * Math.cos(rad), y: cy + r * Math.sin(rad) };
+    }
+    var angle = 0;
+    for (var i = 0; i < drawn.length; i++) {
+      var sweep = (drawn[i].count / stats.total) * 360;
+      var start = angle;
+      var end = angle + sweep;
+      var p1 = polar(start);
+      var p2 = polar(end);
+      var large = sweep > 180 ? 1 : 0;
+      parts.push(
+        '<path d="M ' +
+          cx +
+          ' ' +
+          cy +
+          ' L ' +
+          p1.x.toFixed(3) +
+          ' ' +
+          p1.y.toFixed(3) +
+          ' A ' +
+          r +
+          ' ' +
+          r +
+          ' 0 ' +
+          large +
+          ' 1 ' +
+          p2.x.toFixed(3) +
+          ' ' +
+          p2.y.toFixed(3) +
+          ' Z" fill="' +
+          drawn[i].color +
+          '"></path>'
+      );
+      angle = end;
+    }
+    parts.push('</svg>');
+    return parts.join('');
+  };
+
+  self.statsHtml = function (rows) {
+    var stats = self.factionStats(rows);
+    var html = '<div class="apl-stats">';
+    html += '<div class="apl-stats-total">' + self.t('statsTotal') + ' ' + stats.total + '</div>';
+    html += self.pieSvg(stats);
+    if (!stats.total) html += '<div class="apl-stats-empty">' + self.t('statsEmpty') + '</div>';
+    html += '<div class="apl-stats-legend">';
+    for (var i = 0; i < stats.slices.length; i++) {
+      var s = stats.slices[i];
+      html +=
+        '<div class="apl-stats-row"><span class="apl-stats-swatch" style="background:' +
+        s.color +
+        '"></span><span class="apl-stats-name">' +
+        s.label +
+        ' ' +
+        s.name +
+        '</span><span class="apl-stats-count">' +
+        s.count +
+        ' (' +
+        s.pct +
+        '%)</span></div>';
+    }
+    html += '</div></div>';
+    return html;
+  };
+
+  self.closeStats = function () {
+    self._statsOpen = false;
+    var modal = document.getElementById && document.getElementById('apl-stats-modal');
+    if (modal && modal.parentNode && modal.parentNode.removeChild) modal.parentNode.removeChild(modal);
+    if (self._statsDlg && typeof self._statsDlg.dialog === 'function') {
+      try {
+        self._statsDlg.dialog('close');
+      } catch (e) {}
+    }
+    self._statsDlg = null;
+  };
+
+  self.refreshStats = function () {
+    if (!self._statsOpen) return;
+    var html = self.statsHtml(self.rows);
+    if (self.isMobilePane()) {
+      var body = document.getElementById && document.getElementById('apl-stats-body');
+      if (body) body.innerHTML = html;
+      return;
+    }
+    if (self._statsBody) self._statsBody.html(html);
+  };
+
+  self.openStats = function () {
+    self.ensureCss();
+    self.closeStats();
+    self._statsOpen = true;
+    var html = self.statsHtml(self.rows);
+    if (self.isMobilePane()) {
+      if (!document || !document.body || typeof document.createElement !== 'function') return;
+      var modal = document.createElement('div');
+      modal.id = 'apl-stats-modal';
+      var card = document.createElement('div');
+      card.className = 'apl-stats-card';
+      var close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'apl-btn apl-stats-close';
+      close.textContent = '×';
+      close.addEventListener('click', function () {
+        self.closeStats();
+      });
+      var body = document.createElement('div');
+      body.id = 'apl-stats-body';
+      body.innerHTML = html;
+      card.appendChild(close);
+      card.appendChild(body);
+      modal.appendChild(card);
+      document.body.appendChild(modal);
+      return;
+    }
+    if (typeof window.dialog !== 'function') return;
+    var content = $('<div id="apl-stats-body"></div>').html(html);
+    self._statsBody = content;
+    var dlg = window.dialog({
+      html: content,
+      dialogClass: 'ui-dialog-areaportallist-stats',
+      title: self.t('statsTitle'),
+      id: 'area-portal-list-stats',
+      width: 320,
+      position: { my: 'center', at: 'center', of: window, collision: 'fit' },
+    });
+    self.disableDialogSnap(dlg);
+    self._statsDlg = dlg;
+  };
+
   self.renderTable = function (container) {
     var $root = $(container);
     var savedScroll = self.readScroll($root);
@@ -1165,11 +1362,18 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
         })
     );
     left.append(
-      $('<button type="button" class="apl-btn"></button>')
+      $('<button type="button" class="apl-btn apl-export"></button>')
         .text(self.t('exportCsv'))
         .prop('disabled', !self.rows.length)
         .on('click', function () {
           self.exportCsv();
+        })
+    );
+    left.append(
+      $('<button type="button" class="apl-btn apl-stats-btn"></button>')
+        .text(self.t('stats'))
+        .on('click', function () {
+          self.openStats();
         })
     );
     left.append(
@@ -1223,6 +1427,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       $root.append($('<div class="apl-empty"></div>').text(self.t('empty')));
       $root.append($('<div class="apl-disclaimer"></div>').text(self.t('keysHint')));
       self.writeScroll($root, savedScroll);
+      self.refreshStats();
       return;
     }
 
@@ -1336,6 +1541,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
     $root.append(tableDiv);
     $root.append($('<div class="apl-disclaimer"></div>').text(self.t('clickHint') + ' ' + self.t('keysHint')));
     self.writeScroll($root, savedScroll);
+    self.refreshStats();
   };
 
   self.disableDialogSnap = function (dialog) {
@@ -1404,7 +1610,7 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
   self.ensureCss = function () {
     if (document.getElementById('area-portal-list-css')) return;
     var css =
-      '#areaportallist.mobile{background:transparent;border:0;height:100%;width:100%;left:0;top:0;position:absolute;overflow:auto;}' +
+      '#areaportallist.mobile{background:transparent;border:0;height:100%;width:100%;max-width:100vw;left:0;top:0;position:absolute;overflow-x:hidden;overflow-y:auto;box-sizing:border-box;}' +
       '#apl-mobile-dock{position:fixed;z-index:5000;left:50%;bottom:max(36px,env(safe-area-inset-bottom,0px));transform:translateX(-50%);display:none;gap:8px;padding:6px 8px;background:#0e2433;border-radius:8px;}' +
       '#apl-mobile-dock .apl-dock-btn{appearance:none;border:0;background:#1b415e;color:#fff;width:40px;height:36px;border-radius:6px;font-size:20px;line-height:36px;padding:0;cursor:pointer;}' +
       '#areaportallist table{margin-top:5px;border-collapse:collapse;empty-cells:show;width:100%;clear:both;}' +
@@ -1436,15 +1642,29 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
       '#areaportallist .history.captured .icon{background-color:red;}' +
       '#areaportallist .history.scoutControlled .icon{background-color:purple;}' +
       '#areaportallist .table-container{overflow:auto;max-height:70vh;}' +
+      '#areaportallist.mobile .table-container{overflow-x:auto;max-width:100%;}' +
       '#areaportallist .apl-toolbar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:6px;}' +
       '#areaportallist .apl-toolbar-left,#areaportallist .apl-toolbar-right{display:flex;gap:6px;flex-wrap:wrap;align-items:center;}' +
       '#areaportallist .apl-toolbar-right{margin-left:auto;justify-content:flex-end;max-width:100%;}' +
-      '#areaportallist.mobile .apl-toolbar{width:100%;}' +
-      '#areaportallist.mobile .apl-toolbar-left{order:1;}' +
-      '#areaportallist.mobile .apl-toolbar-win{display:flex;gap:6px;align-items:center;margin-left:auto;order:2;flex:0 0 auto;}' +
+      '#areaportallist.mobile .apl-toolbar{width:100%;max-width:100vw;box-sizing:border-box;position:sticky;top:0;z-index:2;}' +
+      '#areaportallist.mobile .apl-toolbar-left{order:1;flex-wrap:nowrap;}' +
+      '#areaportallist.mobile .apl-toolbar-win{display:flex;gap:4px;align-items:center;margin-left:auto;order:2;flex:0 0 auto;}' +
       '#areaportallist.mobile .apl-toolbar-right{order:3;flex-basis:100%;margin-left:0;justify-content:flex-start;}' +
       '#areaportallist.mobile .apl-toolbar-right:empty{display:none;}' +
       '#areaportallist .apl-btn{cursor:pointer;}' +
+      '#areaportallist.mobile .apl-btn{padding:2px 6px;font-size:12px;}' +
+      '#apl-stats-modal{position:fixed;inset:0;z-index:6000;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:12px;box-sizing:border-box;}' +
+      '#apl-stats-modal .apl-stats-card{position:relative;width:100%;max-width:min(360px,100%);max-height:calc(100vh - 24px);overflow:auto;box-sizing:border-box;background:#0e2433;color:#fff;padding:28px 12px 12px;}' +
+      '#apl-stats-modal .apl-stats-close{position:absolute;top:4px;right:4px;}' +
+      '.apl-stats{color:#fff;}' +
+      '.apl-stats-total{font-size:20px;font-weight:bold;text-align:center;margin-bottom:6px;}' +
+      '.apl-pie{display:block;margin:0 auto 8px;max-width:100%;height:auto;}' +
+      '.apl-stats-empty{text-align:center;margin-bottom:8px;}' +
+      '.apl-stats-row{display:flex;align-items:center;gap:8px;margin:4px 0;}' +
+      '.apl-stats-swatch{width:12px;height:12px;border-radius:6px;flex:0 0 auto;}' +
+      '.apl-stats-name{flex:1 1 auto;}' +
+      '.apl-stats-count{flex:0 0 auto;}' +
+      '.ui-dialog.ui-dialog-areaportallist-stats{max-width:calc(100vw - 16px);}' +
       '#areaportallist .apl-status,#areaportallist .apl-warn{margin:0;padding:0;background:transparent;}' +
       '#areaportallist .apl-warn{color:#f0c0c0;}' +
       '#areaportallist .apl-disclaimer{margin-top:8px;opacity:0.85;font-size:11px;}' +

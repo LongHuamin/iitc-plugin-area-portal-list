@@ -208,7 +208,8 @@ var shapes = [
   var left = findClass(host, 'apl-toolbar-left')[0];
   var right = findClass(host, 'apl-toolbar-right')[0];
   ok(toolbar && left && right, 'toolbar has a left group and a right group');
-  ok(texts(left).indexOf('刷新') !== -1 && texts(left).indexOf('导出 CSV') !== -1, 'refresh and export stay on the left');
+  ok(texts(left).indexOf('刷新') !== -1 && texts(left).indexOf('导出') !== -1 && texts(left).indexOf('统计') !== -1, 'refresh, export, and stats stay on the left');
+  ok(texts(left).indexOf('导出 CSV') === -1, 'export button is no longer labeled 导出 CSV');
   ok(texts(right).join(' ').indexOf('加载瓦片 3/12') !== -1, 'loading progress is on the right of the toolbar');
   ok(texts(right).indexOf('取消') !== -1, 'cancel sits with the loading progress');
   ok(findClass(host, 'apl-status').length === 1 && findClass(host, 'apl-status')[0] !== host.children[1], 'progress is not a separate banner under the toolbar');

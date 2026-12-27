@@ -24,7 +24,7 @@ https://raw.githubusercontent.com/LongHuamin/iitc-plugin-area-portal-list/main/i
 2. 在 IITC 工具箱点击 **Area Portal List**（手机端在对应面板）。
 3. 插件会统计圈内 portal，并请求圈内瓦片以补全当前地图上未显示的 portal（不会把它们画到地图上）。
 4. 列表显示阵营、等级、Visited / Captured / Scout Controlled、钥匙等；点击名称会跳转到该 portal 并选中。
-5. 点 **导出 CSV** 可保存当前列表。
+5. 点 **导出** 可保存当前列表。
 
 窗口不会在启动时自动弹出。
 
@@ -37,4 +37,4 @@ node test/test-logic.js
 
 ## 版本
 
-1.0.13
+1.0.14
