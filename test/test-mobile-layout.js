@@ -53,7 +53,11 @@ function fakeQuery(nodes) {
       });
       return this;
     },
-    on: function () {
+    on: function (type, fn) {
+      nodes.forEach(function (n) {
+        n._listeners = n._listeners || {};
+        n._listeners[type] = fn;
+      });
       return this;
     },
     prop: function () {
@@ -201,6 +205,25 @@ right = findClass(host, 'apl-toolbar-right')[0];
 ok(childClasses(toolbar).join(',') === 'apl-toolbar-left,apl-toolbar-win,apl-toolbar-right', 'failure state keeps the same mobile toolbar order');
 ok(texts(win).join('') === '−+×', 'failure state leaves − + × in the window-button group');
 ok(texts(right).join(' ').indexOf('有 3 个瓦片加载失败') !== -1 && texts(right).indexOf('继续加载') !== -1, 'failure notice and 继续加载 stay in the status group');
+ok(texts(host).indexOf('重载') === -1 && findClass(host, 'apl-reload').length === 0, 'mobile toolbar has no 重载 button');
+var failKids = (right.children || []).map(function (ch) { return ch.textContent; });
+ok(failKids[failKids.length - 2] === '取消' && failKids[failKids.length - 1] === '继续加载', '继续加载 sits directly beside 取消 in the mobile status row');
+
+mobile.loadState = { loading: false, done: 40, total: 156, failed: 8, cancelled: true };
+mobile.failedTileIds = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+mobile.renderTable(host);
+right = findClass(host, 'apl-toolbar-right')[0];
+var cancelKids = (right.children || []).map(function (ch) { return ch.textContent; });
+ok(texts(right).join(' ').indexOf('已取消加载') !== -1, 'a cancelled mobile load keeps the cancelled notice in the status row');
+ok(cancelKids[cancelKids.length - 2] === '取消' && cancelKids[cancelKids.length - 1] === '继续加载', 'after cancel, 继续加载 stays beside 取消');
+ok(texts(host).indexOf('重载') === -1, 'cancelled mobile status still has no 重载 button');
+var resumed = 0;
+mobile.reloadFailed = function () {
+  resumed++;
+};
+var continueBtn = findClass(right, 'apl-continue')[0];
+if (continueBtn && continueBtn._listeners && continueBtn._listeners.click) continueBtn._listeners.click();
+ok(resumed === 1, '继续加载 resumes the failed or cancelled tiles');
 
 mobile.loadState = null;
 mobile.failedTileIds = [];
@@ -226,6 +249,11 @@ ok(findClass(dhost, 'apl-toolbar-win').length === 0, 'desktop does not add the m
 ok(childClasses(findClass(dhost, 'apl-toolbar')[0]).join(',') === 'apl-toolbar-left,apl-toolbar-right', 'desktop toolbar stays left actions plus right status');
 ok(texts(findClass(dhost, 'apl-toolbar-right')[0]).join(' ').indexOf('加载瓦片 3/12') !== -1, 'desktop progress stays on the right of the toolbar');
 ok(texts(findClass(dhost, 'apl-toolbar-left')[0]).indexOf('−') === -1, 'desktop toolbar still has no − + ×');
+desk.loadState = { loading: false, done: 12, total: 12, failed: 2, cancelled: false };
+desk.failedTileIds = ['x', 'y'];
+desk.renderTable(dhost);
+var deskRight = texts(findClass(dhost, 'apl-toolbar-right')[0]);
+ok(deskRight.indexOf('继续加载') !== -1 && deskRight.indexOf('取消') === -1, 'desktop failure row keeps 继续加载 and does not add 取消');
 
 console.log('---');
 console.log('passed=' + passed + ' failed=' + failed);

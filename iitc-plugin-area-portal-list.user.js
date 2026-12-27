@@ -1689,6 +1689,17 @@ window.plugin.areaPortalList = window.plugin.areaPortalList || {};
     if (status.cancelled) msgs.push(self.t('cancelled'));
     if (failedN) msgs.push(self.t('tileFail').replace('{n}', failedN));
     if (msgs.length) right.append($('<span class="apl-warn"></span>').text(msgs.join(' ')));
+    // On mobile the status row keeps 取消, and 继续加载 sits directly beside it
+    // when tiles were cancelled or failed and can be resumed.
+    if (self.isMobilePane() && (msgs.length || failedN)) {
+      right.append(
+        $('<button type="button" class="apl-btn apl-cancel"></button>')
+          .text(self.t('cancel'))
+          .on('click', function () {
+            self.cancelFlag = true;
+          })
+      );
+    }
     if (failedN) {
       right.append(
         $('<button type="button" class="apl-btn apl-continue"></button>')
